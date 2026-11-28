@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -305,7 +306,7 @@ func TestPrune(t *testing.T) {
 	save(KindGiftWrap, 40*24*time.Hour)
 	save(KindRelayList, 40*24*time.Hour)
 	save(KindGroup, time.Hour)
-	if n := prune(ctx, store, 30*24*time.Hour); n != 2 {
+	if n := prune(ctx, store, 30*24*time.Hour, nil); n != 2 {
 		t.Fatalf("pruned %d, want 2", n)
 	}
 	ch, _ := store.QueryEvents(ctx, nostr.Filter{Kinds: []int{KindGroup, KindGiftWrap, KindRelayList}})
@@ -315,5 +316,96 @@ func TestPrune(t *testing.T) {
 	}
 	if left != 2 {
 		t.Fatalf("%d events left, want 2", left)
+	}
+
+	// A stranger's old relay list goes; a member's stays.
+	stranger := nostr.GeneratePrivateKey()
+	e := nostr.Event{Kind: KindRelayList, CreatedAt: nostr.Timestamp(time.Now().Add(-40 * 24 * time.Hour).Unix())}
+	_ = e.Sign(stranger)
+	if err := store.SaveEvent(ctx, &e); err != nil {
+		t.Fatal(err)
+	}
+	members := NewAllowlist()
+	memberKey, _ := nostr.GetPublicKey(sk)
+	members.Set([]string{memberKey})
+	if n := prune(ctx, store, 30*24*time.Hour, members); n != 1 {
+		t.Fatalf("pruned %d strangers' events, want 1", n)
+	}
+	ch, _ = store.QueryEvents(ctx, nostr.Filter{Kinds: []int{KindRelayList}})
+	for ev := range ch {
+		if ev.PubKey != memberKey {
+			t.Fatalf("a stranger's relay list survived")
+		}
+	}
+}
+
+// khatru carries out a kind 5 request before the event policy: only a
+// logged-in device's own key packages may go, never by an unauthenticated
+// connection, never another kind.
+func TestDeletionNeedsLoginAndOwnKeyPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	members := NewAllowlist()
+	policy := &Policy{Members: members, Window: 15 * time.Minute, MaxContentBytes: 256 << 10}
+	srv := httptest.NewUnstartedServer(nil)
+	url := "ws://" + srv.Listener.Addr().String()
+	srv.Config.Handler = newRelay(Config{RelayURL: url, RetentionDays: 30, MaxContentKB: 256}, store, policy)
+	srv.Start()
+	defer srv.Close()
+
+	member := login(t, ctx, url)
+	members.Set([]string{member.pk})
+	signed := func(kind int, tags nostr.Tags) nostr.Event {
+		e := nostr.Event{Kind: kind, CreatedAt: nostr.Now(), Tags: tags}
+		_ = e.Sign(member.sk)
+		return e
+	}
+	list := signed(KindRelayList, nostr.Tags{{"r", "wss://x"}})
+	kp := signed(KindKeyPackage, nostr.Tags{{"d", "0"}})
+	for _, e := range []nostr.Event{list, kp} {
+		if err := member.relay.Publish(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored := func(id string) bool {
+		got, err := member.query(ctx, nostr.Filter{Kinds: []int{KindRelayList, KindKeyPackage}, Authors: []string{member.pk}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range got {
+			if e.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Not logged in, signed by the author: nothing goes.
+	anon, err := nostr.RelayConnect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = anon.Publish(ctx, signed(KindDeletion, nostr.Tags{{"e", list.ID}}))
+	_ = anon.Publish(ctx, signed(KindDeletion, nostr.Tags{{"a", fmt.Sprintf("%d:%s:0", KindKeyPackage, member.pk)}}))
+	if !stored(list.ID) || !stored(kp.ID) {
+		t.Fatal("an unauthenticated deletion request deleted an event")
+	}
+	// Logged in: its relay list stays, its key package goes.
+	if err := member.relay.Publish(ctx, signed(KindDeletion, nostr.Tags{{"e", list.ID}})); err == nil {
+		t.Fatal("deleting a relay list accepted")
+	}
+	if !stored(list.ID) {
+		t.Fatal("a relay list was deleted")
+	}
+	if err := member.relay.Publish(ctx, signed(KindDeletion, nostr.Tags{{"a", fmt.Sprintf("%d:%s:0", KindKeyPackage, member.pk)}, {"k", fmt.Sprint(KindKeyPackage)}})); err != nil {
+		t.Fatalf("deleting its own key package: %v", err)
+	}
+	if stored(kp.ID) {
+		t.Fatal("the key package is still there")
 	}
 }

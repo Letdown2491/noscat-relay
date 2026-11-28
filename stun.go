@@ -14,10 +14,11 @@ import (
 // mesh's devices learn their public address from the mesh's own relay
 // instead of a third party's STUN server. It answers binding requests and
 // nothing else, with XOR-MAPPED-ADDRESS only: no relaying (that is TURN),
-// no authentication, no state. A reply is about the size of the request,
-// so it cannot amplify; the per-IP limit keeps a spoofed flood from turning
-// it into a reflector.
-func serveSTUN(ctx context.Context, addr string, limit *RateLimiter) error {
+// no authentication, no state. A reply is 40 bytes (IPv4) or 52 (IPv6) for
+// a 20-byte request, so a spoofed request amplifies about 2.5 times: the
+// per-source limit (IPv6 by /64, with a bound on the sources tracked) and
+// a limit on all replies keep it from being a useful reflector.
+func serveSTUN(ctx context.Context, addr string, limit, total *RateLimiter) error {
 	conn, err := net.ListenPacket("udp", addr)
 	if err != nil {
 		return err
@@ -40,7 +41,7 @@ func serveSTUN(ctx context.Context, addr string, limit *RateLimiter) error {
 			continue
 		}
 		udp, ok := from.(*net.UDPAddr)
-		if !ok || !limit.Allow(udp.IP.String()) {
+		if !ok || !total.Allow("all") || !limit.Allow(ipKey(udp.IP)) {
 			continue
 		}
 		reply, ok := stunReply(buf[:n], udp)

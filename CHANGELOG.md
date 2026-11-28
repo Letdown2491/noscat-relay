@@ -11,6 +11,52 @@ All notable changes to this project are documented in this file.
   `#h`, after login). Noscat 0.8.0 reconciles group messages with it
   instead of paging back through them by time.
 
+### Security
+
+- Kind 5: khatru carried out a deletion request before the event policy
+  ran, so a connection that never logged in could delete any event of
+  the request's signer, of any kind. Only a logged-in device's own key
+  packages may go now, and khatru's lookups for a deletion request return
+  nothing to a connection that has not logged in.
+- The per-IP join limit used the first public `X-Forwarded-For` entry,
+  which the client writes. Behind the local reverse proxy it is now the
+  last entry (the proxy's); from anywhere else, the connection's own
+  address.
+- A NEG-OPEN whose set would pass the query cap is refused instead of
+  built from the newest events only (the client took the rest as
+  reconciled), and group message limits are no longer filled in for
+  NEG-OPEN.
+- Each write to a client has a 10-second deadline: a subscriber that
+  stopped reading stalled every publish its subscription matched.
+- A data race in khatru between publishing and unsubscribing (`go test
+  -race`): khatru is vendored in `third_party/` with the fix until a
+  release has it.
+
+### Changed
+
+- Limits on what strangers can grow: gift wraps need exactly one `p` tag;
+  a key that is not a member publishes at most 32 KB of content per
+  event; the per-IP join limit is checked before the per-key one; the
+  limiters for keys anyone can make up track at most 100000 keys; queries
+  (REQ and NEG-OPEN) are limited per key (1200 a minute for members, 60
+  for others); member list reloads on a miss are limited per key and to
+  one every five seconds.
+- STUN: IPv6 sources are limited by /64, at most 50000 sources are
+  tracked, and at most 200 replies a second go out in all. The docs no
+  longer claim a reply cannot amplify (it is about 2.5 times a request).
+- Pruning loads 500 events at a time, and deletes the key packages and
+  relay lists of keys that never became members once they are as old as
+  the retention period.
+- The member list takes only the first word of each line (an npub or hex
+  key), so a member named after another key no longer lets that key in;
+  an unchanged list is not rewritten to the cache; the command's pipes
+  are bounded after its timeout.
+- NIP-11 states only limits the relay enforces.
+- The landing page has its styles inline: no Tailwind CDN, no Google
+  Fonts.
+- Go 1.26; badger 4.9.6, eventstore 0.17.15, x/net, x/crypto and other
+  modules updated (govulncheck: none found).
+
 ## [0.3.0] (2026-11-27)
 
 ### Added

@@ -43,6 +43,21 @@ func (a *Allowlist) Len() int {
 	return len(a.members)
 }
 
+// Same reports whether the list holds exactly pubkeys.
+func (a *Allowlist) Same(pubkeys []string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if len(a.members) != len(pubkeys) {
+		return false
+	}
+	for _, pk := range pubkeys {
+		if !a.members[pk] {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *Allowlist) Set(pubkeys []string) {
 	m := make(map[string]bool, len(pubkeys))
 	for _, pk := range pubkeys {
@@ -53,11 +68,14 @@ func (a *Allowlist) Set(pubkeys []string) {
 	a.mu.Unlock()
 }
 
-var memberToken = regexp.MustCompile(`\b(npub1[02-9ac-hj-np-z]{58}|[0-9a-f]{64})\b`)
+var memberToken = regexp.MustCompile(`^(npub1[02-9ac-hj-np-z]{58}|[0-9a-f]{64})$`)
 
-// ParseMembers extracts every npub and 64-character hex pubkey from text,
-// so it reads a plain list (one per line, # comments) as well as the
-// output of `noscat mesh members` or its JSON form. Returns hex pubkeys.
+// ParseMembers reads the first word of each line as a member when it is an
+// npub or a 64-character hex pubkey, so it reads a plain list (one per
+// line, # comments) as well as the output of `noscat mesh members` (the
+// npub, then the name and state). Only the first word: a member's name
+// comes from its own adverts, and one named "npub1<someone>" must not let
+// that key in. Returns hex pubkeys.
 func ParseMembers(text string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -65,7 +83,11 @@ func ParseMembers(text string) []string {
 		if i := strings.Index(line, "#"); i >= 0 {
 			line = line[:i]
 		}
-		for _, tok := range memberToken.FindAllString(line, -1) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || !memberToken.MatchString(fields[0]) {
+			continue
+		}
+		for _, tok := range fields[:1] {
 			pk := tok
 			if strings.HasPrefix(tok, "npub1") {
 				_, v, err := nip19.Decode(tok)
@@ -145,7 +167,11 @@ func (s MemberSource) Load(ctx context.Context) ([]string, error) {
 	if s.Command != "" {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(ctx, "sh", "-c", s.Command).Output()
+		cmd := exec.CommandContext(ctx, "sh", "-c", s.Command)
+		// The timeout kills sh; a child still holding stdout (a pipe in the
+		// command) would keep Output waiting without this.
+		cmd.WaitDelay = 5 * time.Second
+		out, err := cmd.Output()
 		if err != nil {
 			return nil, fmt.Errorf("members command: %w", err)
 		}
@@ -168,8 +194,10 @@ func (s MemberSource) Update(ctx context.Context, a *Allowlist) bool {
 		if before := a.Len(); before != len(pks) {
 			log.Printf("members: %d (was %d)", len(pks), before)
 		}
-		a.Set(pks)
-		s.saveCache(pks)
+		if !a.Same(pks) {
+			a.Set(pks)
+			s.saveCache(pks)
+		}
 		return true
 	}
 	return false
@@ -220,6 +248,8 @@ func (r *Reloader) Reload() {
 	if time.Since(r.last) < r.Every {
 		return
 	}
-	r.Load()
+	// Counted from the start: a slow command (up to its timeout) does not
+	// let every miss meanwhile start another one when it ends.
 	r.last = time.Now()
+	r.Load()
 }

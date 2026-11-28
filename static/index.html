@@ -3,80 +3,75 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" href="{{.Icon}}" type="image/x-icon" />
+    {{if .Icon}}<link rel="icon" href="{{.Icon}}" type="image/x-icon" />{{end}}
     <title>{{.Name}}</title>
-    <script src="https://cdn.tailwindcss.com"></script>
     <style>
-        @import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap");
+        :root { color-scheme: dark; --accent: #c084fc; --muted: #d1d5db; --faint: #9ca3af; --card: rgba(31, 41, 55, 0.5); --line: #374151; }
+        * { box-sizing: border-box; }
         body {
-            font-family: "Inter", sans-serif;
+            margin: 0;
             min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            color: #fff;
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
             background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
         }
+        main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 2rem 1rem; }
+        .wrap { width: 100%; max-width: 42rem; }
+        header { text-align: center; margin-bottom: 2rem; }
+        header img { width: 6rem; height: 6rem; border-radius: 50%; border: 2px solid #a855f7; margin-bottom: 0.5rem; }
+        h1 { margin: 0; font-size: 1.875rem; color: var(--accent); }
+        h2 { margin: 0 0 1rem; font-size: 1.5rem; color: var(--accent); }
+        header p { margin: 0.25rem 0 0; font-size: 1.125rem; color: var(--muted); }
+        section { background: var(--card); border: 1px solid var(--line); border-radius: 0.5rem; padding: 1.5rem; margin-bottom: 1.5rem; }
+        table { width: 100%; border-collapse: collapse; }
+        td { padding: 0.5rem 0; vertical-align: top; }
+        td:first-child { font-weight: 600; padding-right: 1rem; white-space: nowrap; }
+        td:last-child { color: var(--muted); overflow-wrap: anywhere; }
+        code { background: #111827; padding: 0.25rem 0.5rem; border-radius: 0.25rem; }
+        a { color: var(--accent); text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        footer { text-align: center; padding: 1.5rem 1rem; background: rgba(17, 24, 39, 0.5); border-top: 1px solid #1f2937; color: var(--faint); }
+        footer p { margin: 0; }
     </style>
 </head>
-<body class="text-white flex flex-col">
-    <div class="flex-grow flex flex-col items-center justify-center px-4">
-        <div class="max-w-2xl w-full">
-            <div class="flex flex-col items-center justify-center mb-8 text-center">
-                {{if .Icon}}
-                <a href="{{.Icon}}">
-                    <img src="{{.Icon}}" class="w-24 h-24 rounded-full border-2 border-purple-500 mb-2" />
-                </a>
-                {{end}}
-                <h1 class="text-3xl font-bold text-purple-400">{{.Name}}</h1>
-                <p class="text-lg text-gray-300">{{.Description}}</p>
-            </div>
+<body>
+    <main>
+        <div class="wrap">
+            <header>
+                {{if .Icon}}<a href="{{.Icon}}"><img src="{{.Icon}}" alt="" /></a>{{end}}
+                <h1>{{.Name}}</h1>
+                <p>{{.Description}}</p>
+            </header>
 
-            <div class="bg-gray-800/50 backdrop-blur p-6 rounded-lg shadow-lg mb-6 border border-gray-700">
-                <h2 class="text-2xl font-bold text-purple-400 mb-4">Connection</h2>
-                <table class="w-full">
+            <section>
+                <h2>Connection</h2>
+                <table>
                     <tbody>
-                        <tr>
-                            <td class="font-semibold py-2">WebSocket:</td>
-                            <td class="text-gray-300"><code class="bg-gray-900 px-2 py-1 rounded">{{.URL}}</code></td>
-                        </tr>
-                        {{if .PubKey}}
-                        <tr>
-                            <td class="font-semibold py-2">Operator:</td>
-                            <td><a href="nostr:{{.PubKey}}" class="text-purple-400 hover:underline">View on Nostr</a></td>
-                        </tr>
-                        {{end}}
-                        {{if .Contact}}
-                        <tr>
-                            <td class="font-semibold py-2">Contact:</td>
-                            <td class="text-gray-300">{{.Contact}}</td>
-                        </tr>
-                        {{end}}
+                        <tr><td>WebSocket:</td><td><code>{{.URL}}</code></td></tr>
+                        {{if .PubKey}}<tr><td>Operator:</td><td><a href="nostr:{{.PubKey}}">View on Nostr</a></td></tr>{{end}}
+                        {{if .Contact}}<tr><td>Contact:</td><td>{{.Contact}}</td></tr>{{end}}
                     </tbody>
                 </table>
-            </div>
+            </section>
 
-            <div class="bg-gray-800/50 backdrop-blur p-6 rounded-lg shadow-lg mb-6 border border-gray-700">
-                <h2 class="text-2xl font-bold text-purple-400 mb-4">About</h2>
-                <table class="w-full">
+            <section>
+                <h2>About</h2>
+                <table>
                     <tbody>
-                        <tr>
-                            <td class="font-semibold py-2">Purpose:</td>
-                            <td class="text-gray-300">Members-only relay for a noscat mesh</td>
-                        </tr>
-                        <tr>
-                            <td class="font-semibold py-2">Supported NIPs:</td>
-                            <td class="text-gray-300">{{.SupportedNIPs}}</td>
-                        </tr>
-                        <tr>
-                            <td class="font-semibold py-2">Version:</td>
-                            <td class="text-gray-300">{{.Version}}</td>
-                        </tr>
+                        <tr><td>Purpose:</td><td>Members-only relay for a Noscat mesh</td></tr>
+                        <tr><td>Supported NIPs:</td><td>{{.SupportedNIPs}}</td></tr>
+                        <tr><td>Version:</td><td>{{.Version}}</td></tr>
                     </tbody>
                 </table>
-            </div>
+            </section>
         </div>
-    </div>
+    </main>
 
-    <footer class="w-full text-center py-6 bg-gray-900/50 mt-auto border-t border-gray-800">
-        <p class="text-gray-400">
-            Serves the devices of one <a href="https://github.com/Letdown2491/noscat" class="text-purple-400 hover:underline">noscat</a> mesh.
+    <footer>
+        <p>
+            Serves the devices of one <a href="https://github.com/Letdown2491/noscat">Noscat</a> mesh.
             Every connection logs in (NIP-42); only members read or write group traffic.
         </p>
     </footer>

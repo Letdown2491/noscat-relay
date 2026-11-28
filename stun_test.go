@@ -18,7 +18,7 @@ func TestSTUNAnswersABindingRequestWithTheSendersAddress(t *testing.T) {
 	}
 	server := probe.LocalAddr().String()
 	probe.Close()
-	go serveSTUN(ctx, server, NewRateLimiter(60, time.Minute))
+	go serveSTUN(ctx, server, NewRateLimiter(60, time.Minute), NewRateLimiter(1000, time.Second))
 	time.Sleep(100 * time.Millisecond)
 
 	client, err := net.ListenPacket("udp", "127.0.0.1:0")

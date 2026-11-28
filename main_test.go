@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -41,6 +43,9 @@ func testPolicy() *Policy {
 	}
 }
 
+// to is a gift wrap's recipient tag.
+func to(pk string) nostr.Tag { return nostr.Tag{"p", pk} }
+
 func ev(kind int, pubkey string, age time.Duration, tags ...nostr.Tag) *nostr.Event {
 	return &nostr.Event{Kind: kind, PubKey: pubkey, CreatedAt: nostr.Timestamp(fixedNow.Add(-age).Unix()), Tags: tags}
 }
@@ -61,9 +66,11 @@ func TestCheckEvent(t *testing.T) {
 		{"joiner key package", ev(KindKeyPackage, joinerPK, 0), joinerPK, false},
 		{"joiner inbox relays", ev(KindInbox, joinerPK, 0), joinerPK, false},
 		{"someone else's key package", ev(KindKeyPackage, memberPK, 0), joinerPK, true},
-		{"joiner gift wrap (join request)", ev(KindGiftWrap, randomPK, 0), joinerPK, false},
-		{"gift wrap backdated two days", ev(KindGiftWrap, randomPK, 47*time.Hour), memberPK, false},
-		{"gift wrap backdated three days", ev(KindGiftWrap, randomPK, 72*time.Hour), memberPK, true},
+		{"joiner gift wrap (join request)", ev(KindGiftWrap, randomPK, 0, to(memberPK)), joinerPK, false},
+		{"gift wrap backdated two days", ev(KindGiftWrap, randomPK, 47*time.Hour, to(joinerPK)), memberPK, false},
+		{"gift wrap backdated three days", ev(KindGiftWrap, randomPK, 72*time.Hour, to(joinerPK)), memberPK, true},
+		{"gift wrap to nobody", ev(KindGiftWrap, randomPK, 0), memberPK, true},
+		{"gift wrap to two", ev(KindGiftWrap, randomPK, 0, to(joinerPK), to(memberPK)), memberPK, true},
 		{"group message an hour old", ev(KindGroup, randomPK, time.Hour, h), memberPK, true},
 		{"from the future", ev(KindGroup, randomPK, -time.Hour, h), memberPK, true},
 		{"deleting own key package", ev(KindDeletion, joinerPK, 0, nostr.Tag{"a", "30443:" + joinerPK + ":ab"}, nostr.Tag{"k", "30443"}), joinerPK, false},
@@ -86,10 +93,19 @@ func TestCheckEvent(t *testing.T) {
 
 func TestCheckEventLimits(t *testing.T) {
 	p := testPolicy()
-	big := ev(KindGiftWrap, randomPK, 0)
+	big := ev(KindGiftWrap, randomPK, 0, to(joinerPK))
 	big.Content = string(make([]byte, 2048))
 	if r, _ := p.CheckEvent(big, memberPK, ""); !r {
 		t.Fatal("oversized content accepted")
+	}
+	// A key that is not a member publishes small events only.
+	p.MaxContentBytes = 256 << 10
+	big.Content = string(make([]byte, joinerMaxContent+1))
+	if r, _ := p.CheckEvent(big, joinerPK, ""); !r {
+		t.Fatal("a joiner's oversized gift wrap accepted")
+	}
+	if r, msg := p.CheckEvent(big, memberPK, ""); r {
+		t.Fatalf("a member's Welcome-sized gift wrap refused: %s", msg)
 	}
 	p.Groups = map[string]bool{"11": true}
 	if r, _ := p.CheckEvent(ev(KindGroup, randomPK, 0, nostr.Tag{"h", "22"}), memberPK, ""); !r {
@@ -100,12 +116,22 @@ func TestCheckEventLimits(t *testing.T) {
 	}
 	p.JoinLimit = NewRateLimiter(2, time.Minute)
 	for i := 0; i < 2; i++ {
-		if r, msg := p.CheckEvent(ev(KindGiftWrap, randomPK, 0), joinerPK, "1.2.3.4"); r {
+		if r, msg := p.CheckEvent(ev(KindGiftWrap, randomPK, 0, to(memberPK)), joinerPK, "1.2.3.4"); r {
 			t.Fatalf("join %d rejected: %s", i, msg)
 		}
 	}
-	if r, _ := p.CheckEvent(ev(KindGiftWrap, randomPK, 0), joinerPK, "1.2.3.4"); !r {
+	if r, _ := p.CheckEvent(ev(KindGiftWrap, randomPK, 0, to(memberPK)), joinerPK, "1.2.3.4"); !r {
 		t.Fatal("joiner past its rate limit accepted")
+	}
+	// The address counts first: fresh keys from it are refused, and not
+	// tracked.
+	fresh := nostr.GeneratePrivateKey()
+	freshPK, _ := nostr.GetPublicKey(fresh)
+	if r, _ := p.CheckEvent(ev(KindGiftWrap, randomPK, 0, to(memberPK)), freshPK, "1.2.3.4"); !r {
+		t.Fatal("a fresh key from an address past its limit accepted")
+	}
+	if _, tracked := p.JoinLimit.keys.Load("pk:" + freshPK); tracked {
+		t.Fatal("a key from an address past its limit was tracked")
 	}
 }
 
@@ -146,8 +172,11 @@ func TestParseMembers(t *testing.T) {
 	sk := nostr.GeneratePrivateKey()
 	pk, _ := nostr.GetPublicKey(sk)
 	npub := mustNpub(t, pk)
-	text := "mesh \"home\", 3 member(s)\n" +
+	sk2 := nostr.GeneratePrivateKey()
+	pk2, _ := nostr.GetPublicKey(sk2)
+	text := "mesh \"home " + mustNpub(t, pk2) + "\", 3 member(s)\n" +
 		npub + "  motherbox            this device\n" +
+		memberPK + "  named " + mustNpub(t, pk2) + " to get it in\n" +
 		"# " + randomPK + " commented out\n" +
 		memberPK + "\n" +
 		npub + " again\n" +
@@ -226,5 +255,58 @@ func TestTheLastListIsServedUntilTheSourceAnswers(t *testing.T) {
 	src.LoadCache(a)
 	if !a.Has(pub) || a.Len() != 1 {
 		t.Fatalf("cache not served: %d members", a.Len())
+	}
+}
+
+// IPv6 clients are limited by their /64, and a full limiter refuses new
+// keys instead of growing.
+func TestRateLimiterKeys(t *testing.T) {
+	if a, b := ipKeyString("2001:db8:1:2::1"), ipKeyString("2001:db8:1:2:ffff::9"); a != b {
+		t.Fatalf("one /64, two keys: %s %s", a, b)
+	}
+	if ipKeyString("2001:db8:1:3::1") == ipKeyString("2001:db8:1:2::1") {
+		t.Fatal("two /64s, one key")
+	}
+	if ipKeyString("1.2.3.4") != "1.2.3.4" {
+		t.Fatal("IPv4 changed")
+	}
+	l := NewRateLimiter(5, time.Minute)
+	l.MaxKeys = 2
+	if !l.Allow("a") || !l.Allow("b") {
+		t.Fatal("refused under the bound")
+	}
+	if l.Allow("c") {
+		t.Fatal("a third key tracked past the bound")
+	}
+	if !l.Allow("a") {
+		t.Fatal("a tracked key refused")
+	}
+}
+
+// Behind the local proxy the client is the entry the proxy appended; a
+// header from anyone else counts for nothing.
+func TestClientIP(t *testing.T) {
+	r := func(remote string, xff ...string) *http.Request {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = remote
+		for _, v := range xff {
+			req.Header.Add("X-Forwarded-For", v)
+		}
+		return req
+	}
+	cases := []struct {
+		req  *http.Request
+		want string
+	}{
+		{r("127.0.0.1:5000", "6.6.6.6, 1.2.3.4"), "1.2.3.4"},
+		{r("127.0.0.1:5000", "6.6.6.6", "1.2.3.4"), "1.2.3.4"},
+		{r("[::1]:5000", "2001:db8::1"), "2001:db8::1"},
+		{r("127.0.0.1:5000"), "127.0.0.1"},
+		{r("9.9.9.9:5000", "1.2.3.4"), "9.9.9.9"},
+	}
+	for _, c := range cases {
+		if got := clientIP(c.req); got != c.want {
+			t.Errorf("clientIP(%s %v) = %s, want %s", c.req.RemoteAddr, c.req.Header.Values("X-Forwarded-For"), got, c.want)
+		}
 	}
 }

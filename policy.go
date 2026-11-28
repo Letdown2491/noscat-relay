@@ -27,6 +27,11 @@ const (
 // the past (noscat randomizes it up to two days back).
 const giftWrapBackdate = 48 * time.Hour
 
+// joinerMaxContent caps the content of what a key that is not a member
+// publishes: its key package, relay lists and join requests are a few KB.
+// Members' Welcomes (gift wraps too) get the full MaxContentBytes.
+const joinerMaxContent = 32 << 10
+
 func isNoscatKind(k int) bool {
 	switch k {
 	case KindKeyPackage, KindInbox, KindRelayList, KindGiftWrap, KindGroup:
@@ -88,11 +93,20 @@ type Policy struct {
 	// logged-in key that is not a member asks for something only members
 	// get: it may have joined since the last refresh.
 	OnMiss func()
+	// MissLimit bounds the reloads one key can ask for (nil: no bound).
+	MissLimit *RateLimiter
+	// ReadLimit bounds the filters (REQ and NEG-OPEN) a member may send,
+	// per key; JoinReadLimit those of a key that is not a member.
+	ReadLimit     *RateLimiter
+	JoinReadLimit *RateLimiter
 }
 
 // recheck reloads the members (when OnMiss is set) and asks again.
 func (p *Policy) recheck(pk string) bool {
 	if p.OnMiss == nil {
+		return false
+	}
+	if p.MissLimit != nil && !p.MissLimit.Allow(pk) {
 		return false
 	}
 	p.OnMiss()
@@ -151,6 +165,19 @@ func (p *Policy) CheckEvent(evt *nostr.Event, authed, ip string) (reject bool, m
 	}
 
 	member := p.Members.Has(authed)
+	if evt.Kind == KindGiftWrap {
+		// Exactly one recipient: a wrap addressed to nobody would sit here
+		// unread, one addressed to many is not NIP-59.
+		ps := 0
+		for _, t := range evt.Tags {
+			if len(t) >= 2 && t[0] == "p" {
+				ps++
+			}
+		}
+		if ps != 1 {
+			return true, "invalid: a gift wrap needs exactly one p tag"
+		}
+	}
 	if evt.Kind == KindGroup {
 		if !member {
 			member = p.recheck(authed)
@@ -167,12 +194,22 @@ func (p *Policy) CheckEvent(evt *nostr.Event, authed, ip string) (reject bool, m
 		}
 	}
 
+	if !member && len(evt.Content) > joinerMaxContent {
+		return true, fmt.Sprintf("invalid: content larger than %d bytes (until this device is a mesh member)", joinerMaxContent)
+	}
 	if member {
 		if p.MemberLimit != nil && !p.MemberLimit.Allow(authed) {
 			return true, "rate-limited: slow down"
 		}
-	} else if p.JoinLimit != nil && (!p.JoinLimit.Allow("pk:"+authed) || (ip != "" && !p.JoinLimit.Allow("ip:"+ip))) {
-		return true, "rate-limited: slow down"
+	} else if p.JoinLimit != nil {
+		// The address first: a fresh key per event must not grow the key
+		// limiter while its address is over the limit already.
+		if ip != "" && !p.JoinLimit.Allow("ip:"+ipKeyString(ip)) {
+			return true, "rate-limited: slow down"
+		}
+		if !p.JoinLimit.Allow("pk:" + authed) {
+			return true, "rate-limited: slow down"
+		}
 	}
 	return false, ""
 }
@@ -194,6 +231,13 @@ func (p *Policy) CheckFilter(f nostr.Filter, authed string) (reject bool, msg st
 		}
 	}
 	member := p.Members.Has(authed)
+	limit := p.ReadLimit
+	if !member {
+		limit = p.JoinReadLimit
+	}
+	if limit != nil && !limit.Allow(authed) {
+		return true, "rate-limited: too many queries"
+	}
 	for _, k := range f.Kinds {
 		if !isNoscatKind(k) {
 			continue // matches nothing stored: an empty EOSE
@@ -250,7 +294,7 @@ func (p *Policy) keepFromLiveDelivery(ws *khatru.WebSocket, evt *nostr.Event) bo
 // Install wires the policy into a khatru relay.
 func (p *Policy) Install(relay *khatru.Relay) {
 	relay.RejectEvent = append(relay.RejectEvent, func(ctx context.Context, evt *nostr.Event) (bool, string) {
-		return p.CheckEvent(evt, khatru.GetAuthed(ctx), khatru.GetIP(ctx))
+		return p.CheckEvent(evt, khatru.GetAuthed(ctx), connIP(ctx))
 	})
 	relay.RejectFilter = append(relay.RejectFilter, func(ctx context.Context, f nostr.Filter) (bool, string) {
 		return p.CheckFilter(f, khatru.GetAuthed(ctx))
@@ -259,4 +303,12 @@ func (p *Policy) Install(relay *khatru.Relay) {
 		return true, "blocked: this relay does not count events"
 	})
 	relay.PreventBroadcast = append(relay.PreventBroadcast, p.keepFromLiveDelivery)
+}
+
+// connIP is clientIP for the connection behind ctx ("" outside one).
+func connIP(ctx context.Context) string {
+	if c := khatru.GetConnection(ctx); c != nil && c.Request != nil {
+		return clientIP(c.Request)
+	}
+	return ""
 }
