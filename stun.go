@@ -41,7 +41,9 @@ func serveSTUN(ctx context.Context, addr string, limit, total *RateLimiter) erro
 			continue
 		}
 		udp, ok := from.(*net.UDPAddr)
-		if !ok || !total.Allow("all") || !limit.Allow(ipKey(udp.IP)) {
+		// The source first: one flooding source must not spend the budget
+		// every other source shares.
+		if !ok || !limit.Allow(ipKey(udp.IP)) || !total.Allow("all") {
 			continue
 		}
 		reply, ok := stunReply(buf[:n], udp)

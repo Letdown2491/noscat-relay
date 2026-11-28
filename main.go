@@ -35,6 +35,9 @@ const (
 	memberReadsPerMinute = 1200
 	joinerReadsPerMinute = 60
 	limiterMaxKeys       = 100000
+	// missReloadsPerMinute bounds the member list reloads one key that is
+	// not (yet) a member can trigger (see Policy.recheck).
+	missReloadsPerMinute = 2
 )
 
 // supportedNIPs is the NIP list in NIP-11 (khatru would add NIP-9 for the
@@ -204,6 +207,11 @@ func main() {
 	if !strings.HasPrefix(cfg.RelayURL, "wss://") && !strings.HasPrefix(cfg.RelayURL, "ws://") {
 		log.Fatalf("RELAY_URL must be the relay's public wss:// URL (NIP-42 logins are checked against it)")
 	}
+	proxies, err := parseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		log.Fatalf("%s", err)
+	}
+	trustedProxies = proxies
 	source := MemberSource{File: cfg.MembersFile, Command: cfg.MembersCommand}
 	if !source.Configured() {
 		log.Fatalf("set MEMBERS_FILE or MEMBERS_COMMAND: the relay serves mesh members only")
@@ -238,14 +246,11 @@ func main() {
 		Window:          time.Duration(cfg.AcceptWindowMinutes) * time.Minute,
 		MaxContentBytes: cfg.MaxContentKB << 10,
 		MemberLimit:     NewRateLimiter(cfg.MemberRatePerMinute, time.Minute),
-		JoinLimit:       NewRateLimiter(cfg.JoinRatePerMinute, time.Minute),
-		MissLimit:       NewRateLimiter(2, time.Minute),
+		JoinLimit:       NewBoundedRateLimiter(cfg.JoinRatePerMinute, time.Minute, limiterMaxKeys),
+		MissLimit:       NewBoundedRateLimiter(missReloadsPerMinute, time.Minute, limiterMaxKeys),
 		ReadLimit:       NewRateLimiter(memberReadsPerMinute, time.Minute),
-		JoinReadLimit:   NewRateLimiter(joinerReadsPerMinute, time.Minute),
+		JoinReadLimit:   NewBoundedRateLimiter(joinerReadsPerMinute, time.Minute, limiterMaxKeys),
 	}
-	policy.JoinLimit.MaxKeys = limiterMaxKeys
-	policy.MissLimit.MaxKeys = limiterMaxKeys
-	policy.JoinReadLimit.MaxKeys = limiterMaxKeys
 	reloader := &Reloader{Every: 5 * time.Second, Load: func() { source.Update(ctx, members) }}
 	policy.OnMiss = reloader.Reload
 	relay := newRelay(cfg, store, policy)
@@ -276,8 +281,7 @@ func main() {
 	}()
 
 	if cfg.STUNAddr != "" {
-		limit := NewRateLimiter(cfg.STUNRatePerMinute, time.Minute)
-		limit.MaxKeys = stunMaxSources
+		limit := NewBoundedRateLimiter(cfg.STUNRatePerMinute, time.Minute, stunMaxSources)
 		total := NewRateLimiter(stunRepliesPerSecond, time.Second)
 		go func() {
 			if err := serveSTUN(ctx, cfg.STUNAddr, limit, total); err != nil {

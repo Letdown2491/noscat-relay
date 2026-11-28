@@ -27,7 +27,7 @@ Everything else is refused. A device that is not a member yet can still join thr
 - **Retention**: group messages, gift wraps and deletion requests are deleted after 30 days (configurable). A device offline for longer cannot catch up and must rejoin. Members' relay lists and key packages are replaceable and kept; those of keys that never became members are deleted at the same age.
 - **Timestamps**: within 15 minutes of now; gift wraps may be backdated up to two days, as NIP-59 allows.
 - **Rate limits**: events per logged-in member, and per joining device and per IP (an IPv6 client by its /64); queries (REQ and NEG-OPEN) per key, 20 a second for members and one a second for others. Group messages and gift wraps are signed by a fresh random key per event, so limits by author would not work. A key that is not a member publishes at most 32 KB of content per event.
-- **Client address**: behind a reverse proxy on the same host (Caddy, as below) the relay takes the last `X-Forwarded-For` entry, the one the proxy added; a connection from anywhere else counts by its own address. A proxy on another host is not supported for the per-IP limit.
+- **Client address**: behind a reverse proxy on the same host (Caddy, as below) the relay takes the last `X-Forwarded-For` entry, the one the proxy added; a connection from anywhere else counts by its own address. A proxy elsewhere (another host, or Caddy on the host reaching the relay in Docker from the bridge gateway) is believed only when its address is in `TRUSTED_PROXIES`; `docker-compose.yml` sets the private ranges, safe while the port is published on loopback only.
 - **Catching up**: NIP-77 (negentropy) for members, under the same checks as a query, so a device back from a long absence fetches only what it lacks. A NEG-OPEN whose set would pass 20000 events is refused rather than cut short (Noscat reconciles in six-hour windows). Noscat 0.8.0 and later use it.
 - **Storage**: badger on disk, synchronous writes (a lost commit would split the mesh), tuned for a 1 GB box.
 
@@ -100,6 +100,7 @@ Docker works too (`docker compose up -d`), with `MEMBERS_FILE` instead of `MEMBE
 | `JOIN_RATE_PER_MINUTE` | `10` | Events per minute per joining device and per IP |
 | `MAX_CONTENT_KB` | `256` | Largest event content |
 | `RELAY_PORT` | `127.0.0.1:3340` | Listen address (plain WebSocket) |
+| `TRUSTED_PROXIES` | (empty) | IPs or CIDRs, comma-separated, of reverse proxies whose `X-Forwarded-For` counts, besides loopback |
 | `STUN_ADDR` | (off) | UDP address for STUN, e.g. `:3478`. The mesh's devices learn their public address here instead of from a third party's STUN server. Open this UDP port on the host: Caddy proxies TCP only |
 | `STUN_RATE_PER_MINUTE` | `60` | STUN requests per minute per source IP (IPv6 by /64); at most 200 replies a second in all |
 | `WORKING_DIR` | `./noscat-relay-data` | Data directory |

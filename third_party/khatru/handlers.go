@@ -348,6 +348,12 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 							return
 						}
 					}
+					// noscat-relay patch: each open session holds its event set
+					// for 7 s; bound how many one connection keeps at once.
+					if _, open := ws.negentropySessions.Load(env.SubscriptionID); !open && ws.negentropySessions.Size() >= maxNegentropySessions {
+						ws.WriteJSON(nip77.ErrorEnvelope{SubscriptionID: env.SubscriptionID, Reason: "blocked: too many open reconciliations"})
+						return
+					}
 					vec, err := srl.startNegentropySession(ctx, env.Filter)
 					if err != nil {
 						// fail everything if any filter is rejected

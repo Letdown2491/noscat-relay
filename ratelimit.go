@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -26,21 +27,36 @@ type RateLimiter struct {
 	burst  float64
 	refill float64 // tokens per second
 	window time.Duration
-	// MaxKeys bounds the keys tracked at once (0: no bound). When full, a
-	// new key is refused rather than tracked: keys can be made up (spoofed
-	// UDP sources, fresh nostr keys), memory cannot.
-	MaxKeys int64
+	// maxKeys bounds the keys tracked at once (0: no bound). When full, a
+	// new key takes the place of the least recently used of a few sampled
+	// ones: keys can be made up (spoofed UDP sources, fresh nostr keys),
+	// memory cannot, and refusing every new key would let a flood of made
+	// up ones lock out real newcomers.
+	maxKeys int64
 	size    atomic.Int64
+	stop    chan struct{}
+	once    sync.Once
 }
+
+// evictSample is how many keys a full limiter looks at to pick one to
+// drop: sync.Map ranges in no fixed order, so it is a random sample.
+const evictSample = 16
 
 // NewRateLimiter creates a new rate limiter.
 // limit: max requests per window (also the burst size)
 // window: time window duration
 func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
+	return NewBoundedRateLimiter(limit, window, 0)
+}
+
+// NewBoundedRateLimiter is NewRateLimiter tracking at most maxKeys keys.
+func NewBoundedRateLimiter(limit int, window time.Duration, maxKeys int64) *RateLimiter {
 	rl := &RateLimiter{
-		burst:  float64(limit),
-		refill: float64(limit) / window.Seconds(),
-		window: window,
+		burst:   float64(limit),
+		refill:  float64(limit) / window.Seconds(),
+		window:  window,
+		maxKeys: maxKeys,
+		stop:    make(chan struct{}),
 	}
 
 	// Start cleanup goroutine
@@ -57,8 +73,8 @@ func (rl *RateLimiter) Allow(key string) bool {
 	// Avoid allocating a new limiter for keys that already exist (the hot path).
 	val, ok := rl.keys.Load(key)
 	if !ok {
-		if rl.MaxKeys > 0 && rl.size.Load() >= rl.MaxKeys {
-			return false
+		if rl.maxKeys > 0 && rl.size.Load() >= rl.maxKeys {
+			rl.evictOne()
 		}
 		var loaded bool
 		val, loaded = rl.keys.LoadOrStore(key, &keyLimiter{tokens: rl.burst, last: now})
@@ -91,13 +107,43 @@ func (rl *RateLimiter) Allow(key string) bool {
 	return true
 }
 
+// evictOne drops the least recently used of a sample of keys.
+func (rl *RateLimiter) evictOne() {
+	var oldest any
+	oldestUsed := int64(0)
+	seen := 0
+	rl.keys.Range(func(key, val any) bool {
+		used := val.(*keyLimiter).lastUsed.Load()
+		if oldest == nil || used < oldestUsed {
+			oldest, oldestUsed = key, used
+		}
+		seen++
+		return seen < evictSample
+	})
+	if oldest != nil {
+		if _, loaded := rl.keys.LoadAndDelete(oldest); loaded {
+			rl.size.Add(-1)
+		}
+	}
+}
+
+// Stop ends the cleanup goroutine.
+func (rl *RateLimiter) Stop() {
+	rl.once.Do(func() { close(rl.stop) })
+}
+
 // cleanup periodically removes stale keys to prevent memory leaks
 // Runs without blocking Allow() calls on active keys
 func (rl *RateLimiter) cleanup() {
 	ticker := time.NewTicker(2 * time.Minute)
 	defer ticker.Stop()
 
-	for range ticker.C {
+	for {
+		select {
+		case <-rl.stop:
+			return
+		case <-ticker.C:
+		}
 		now := time.Now()
 		staleThreshold := now.Add(-rl.window * 2).Unix()
 
@@ -141,11 +187,57 @@ func ipKeyString(addr string) string {
 	return addr
 }
 
+// trustedProxies are the proxies besides loopback whose X-Forwarded-For
+// counts (TRUSTED_PROXIES), set once at start.
+var trustedProxies []*net.IPNet
+
+// parseTrustedProxies reads TRUSTED_PROXIES entries: IPs or CIDRs.
+func parseTrustedProxies(entries []string) ([]*net.IPNet, error) {
+	var out []*net.IPNet
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if !strings.Contains(e, "/") {
+			ip := net.ParseIP(e)
+			if ip == nil {
+				return nil, fmt.Errorf("TRUSTED_PROXIES: %q is not an address", e)
+			}
+			bits := 128
+			if ip.To4() != nil {
+				ip, bits = ip.To4(), 32
+			}
+			out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+			continue
+		}
+		_, n, err := net.ParseCIDR(e)
+		if err != nil {
+			return nil, fmt.Errorf("TRUSTED_PROXIES: %w", err)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+func trustedProxy(ip net.IP) bool {
+	if ip.IsLoopback() {
+		return true
+	}
+	for _, n := range trustedProxies {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 // clientIP is the address a connection's limits count against. Behind a
-// reverse proxy on the same host (RELAY_PORT is loopback by default, with
-// Caddy in front) it is the last X-Forwarded-For entry, the one the proxy
-// appended; earlier entries are whatever the client sent. A connection
-// from anywhere else is its own address, whatever its headers say.
+// reverse proxy (on loopback, RELAY_PORT's default with Caddy in front, or
+// at an address in TRUSTED_PROXIES) it is the last X-Forwarded-For entry,
+// the one the proxy appended; earlier entries are whatever the client
+// sent. A connection from anywhere else is its own address, whatever its
+// headers say.
 // (khatru's GetIP takes the first public entry, which a client can forge
 // to dodge the per-IP join limit.)
 func clientIP(r *http.Request) string {
@@ -154,7 +246,7 @@ func clientIP(r *http.Request) string {
 		host = r.RemoteAddr
 	}
 	remote := net.ParseIP(host)
-	if remote == nil || !remote.IsLoopback() {
+	if remote == nil || !trustedProxy(remote) {
 		return host
 	}
 	xff := r.Header.Values("X-Forwarded-For")

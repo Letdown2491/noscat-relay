@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -270,16 +272,21 @@ func TestRateLimiterKeys(t *testing.T) {
 	if ipKeyString("1.2.3.4") != "1.2.3.4" {
 		t.Fatal("IPv4 changed")
 	}
-	l := NewRateLimiter(5, time.Minute)
-	l.MaxKeys = 2
+	l := NewBoundedRateLimiter(1, time.Minute, 2)
+	defer l.Stop()
 	if !l.Allow("a") || !l.Allow("b") {
 		t.Fatal("refused under the bound")
 	}
-	if l.Allow("c") {
-		t.Fatal("a third key tracked past the bound")
+	// A newcomer past the bound is tracked, in place of an old key: made
+	// up keys must not lock real newcomers out.
+	if !l.Allow("c") {
+		t.Fatal("a new key refused at the bound")
 	}
-	if !l.Allow("a") {
-		t.Fatal("a tracked key refused")
+	if n := l.size.Load(); n != 2 {
+		t.Fatalf("%d keys tracked, bound 2", n)
+	}
+	if l.Allow("c") {
+		t.Fatal("the newcomer's limit does not hold")
 	}
 }
 
@@ -308,5 +315,85 @@ func TestClientIP(t *testing.T) {
 		if got := clientIP(c.req); got != c.want {
 			t.Errorf("clientIP(%s %v) = %s, want %s", c.req.RemoteAddr, c.req.Header.Values("X-Forwarded-For"), got, c.want)
 		}
+	}
+	// A proxy in TRUSTED_PROXIES (Caddy reaching a container from the
+	// bridge gateway) counts like loopback; other addresses still do not.
+	proxies, err := parseTrustedProxies([]string{"172.16.0.0/12", " 10.0.0.9 "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustedProxies = proxies
+	defer func() { trustedProxies = nil }()
+	if got := clientIP(r("172.17.0.1:5000", "1.2.3.4")); got != "1.2.3.4" {
+		t.Errorf("trusted proxy: %s", got)
+	}
+	if got := clientIP(r("10.0.0.9:5000", "1.2.3.4")); got != "1.2.3.4" {
+		t.Errorf("trusted proxy by address: %s", got)
+	}
+	if got := clientIP(r("10.0.0.8:5000", "1.2.3.4")); got != "10.0.0.8" {
+		t.Errorf("untrusted neighbour: %s", got)
+	}
+	if _, err := parseTrustedProxies([]string{"nonsense"}); err == nil {
+		t.Error("a bad entry accepted")
+	}
+}
+
+// A miss while someone else's reload runs waits for it and sees its
+// result, but no longer than reloadWait; only one load runs.
+func TestReloadWaitsForTheOneInProgress(t *testing.T) {
+	var loads atomic.Int32
+	release := make(chan struct{})
+	r := &Reloader{Every: time.Hour, Load: func() { loads.Add(1); <-release }}
+	done := make(chan struct{})
+	go func() { r.Reload(); close(done) }()
+	for loads.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	waited := make(chan struct{})
+	go func() { r.Reload(); close(waited) }()
+	select {
+	case <-waited:
+		t.Fatal("did not wait for the reload in progress")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-done
+	<-waited
+	if n := loads.Load(); n != 1 {
+		t.Fatalf("%d loads, want 1", n)
+	}
+}
+
+// A deletion request is checked before khatru looks up its tags, and may
+// not be huge.
+func TestDeletionTagLimit(t *testing.T) {
+	pk := memberPK
+	tags := nostr.Tags{}
+	for i := 0; i <= maxDeletionTags; i++ {
+		tags = append(tags, nostr.Tag{"a", fmt.Sprintf("%d:%s:%d", KindKeyPackage, pk, i)})
+	}
+	if msg := checkDeletion(&nostr.Event{Kind: KindDeletion, PubKey: pk, Tags: tags}); msg == "" {
+		t.Fatal("a huge deletion request passed")
+	}
+	if msg := checkDeletion(&nostr.Event{Kind: KindDeletion, PubKey: pk, Tags: tags[:2]}); msg != "" {
+		t.Fatalf("a small one refused: %s", msg)
+	}
+}
+
+// A key that is not a member is limited by its address too: fresh keys
+// per query do not get a fresh budget each.
+func TestJoinerReadsLimitedByAddress(t *testing.T) {
+	p := testPolicy()
+	p.JoinReadLimit = NewBoundedRateLimiter(2, time.Minute, 100)
+	defer p.JoinReadLimit.Stop()
+	f := nostr.Filter{Kinds: []int{KindRelayList}, Authors: []string{memberPK}}
+	refused := false
+	for i := 0; i < 4; i++ {
+		if reject, _ := p.CheckFilterFrom(f, fmt.Sprintf("%064x", i+1), "9.9.9.9"); reject {
+			refused = true
+		}
+	}
+	if !refused {
+		t.Fatal("fresh keys from one address read past its limit")
 	}
 }

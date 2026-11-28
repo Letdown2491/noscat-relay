@@ -45,6 +45,11 @@ type Config struct {
 	JoinRatePerMinute   int `envconfig:"JOIN_RATE_PER_MINUTE" default:"10"`
 	MaxContentKB        int `envconfig:"MAX_CONTENT_KB" default:"256"`
 
+	// Addresses (IPs or CIDRs, comma-separated) of reverse proxies whose
+	// X-Forwarded-For is believed, besides loopback. In Docker, Caddy on
+	// the host reaches the relay from the bridge network's gateway.
+	TrustedProxies []string `envconfig:"TRUSTED_PROXIES"`
+
 	// STUN on UDP, for the mesh's devices to learn their public address from
 	// this relay instead of a third party (e.g. ":3478"). Empty = off. Caddy
 	// proxies TCP only: this port is opened on the host directly.

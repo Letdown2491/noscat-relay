@@ -65,10 +65,19 @@ func prune(ctx context.Context, b *badger.BadgerBackend, retention time.Duration
 	for ctx.Err() == nil {
 		n, oldest := pruneBatch(ctx, b, []int{KindKeyPackage, KindRelayList, KindInbox}, until, strangers)
 		total += n
-		if oldest == 0 || oldest >= until {
+		if oldest == 0 {
+			break // nothing older is left
+		}
+		if oldest < until {
+			until = oldest
+			continue
+		}
+		// A whole batch at one second, all kept (members'): step past that
+		// second, or the walk would stop here for good.
+		if until == 0 {
 			break
 		}
-		until = oldest
+		until--
 	}
 	return total
 }

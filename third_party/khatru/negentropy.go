@@ -51,3 +51,7 @@ func (rl *Relay) startNegentropySession(ctx context.Context, filter nostr.Filter
 
 	return vec, nil
 }
+
+// maxNegentropySessions bounds the reconciliations one connection keeps
+// open at once (a noscat-relay patch; see third_party/README.md).
+const maxNegentropySessions = 8

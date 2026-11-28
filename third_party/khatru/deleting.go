@@ -1,6 +1,7 @@
 package khatru
 
 import (
+	"errors"
 	"context"
 	"fmt"
 	"strconv"
@@ -10,6 +11,14 @@ import (
 )
 
 func (rl *Relay) handleDeleteRequest(ctx context.Context, evt *nostr.Event) error {
+	// noscat-relay patch: the event policy first. Upstream looks up every
+	// tag of a deletion request before RejectEvent runs, so any connection
+	// could make it run thousands of queries with one event.
+	for _, reject := range rl.RejectEvent {
+		if rejecting, msg := reject(ctx, evt); rejecting {
+			return errors.New(nostr.NormalizeOKMessage(msg, "blocked"))
+		}
+	}
 	// event deletion -- nip09
 	for _, tag := range evt.Tags {
 		if len(tag) >= 2 {

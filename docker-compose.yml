@@ -18,6 +18,11 @@ services:
       # noscat on the host; use MEMBERS_FILE with a mounted file instead.
       RELAY_PORT: ":3340"
       WORKING_DIR: "/app/data"
+      # Caddy on the host reaches the container from the bridge network's
+      # gateway, not loopback: believe its X-Forwarded-For from there, or
+      # every client shares one address's limits. Only safe while the port
+      # is published on 127.0.0.1 as above.
+      TRUSTED_PROXIES: "172.16.0.0/12,192.168.0.0/16,10.0.0.0/8,fc00::/7"
     volumes:
       - noscat_relay_data:/app/data
 

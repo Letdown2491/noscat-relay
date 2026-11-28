@@ -31,6 +31,19 @@ All notable changes to this project are documented in this file.
 - A data race in khatru between publishing and unsubscribing (`go test
   -race`): khatru is vendored in `third_party/` with the fix until a
   release has it.
+- khatru looked up every tag of a deletion request before the event
+  policy ran, so one kind 5 event could make it run thousands of queries.
+  The policy runs first now (a vendored patch), and a deletion request
+  has at most 8 tags.
+- A connection keeps at most 8 NIP-77 reconciliations open at once
+  (vendored patch; each holds its event set for 7 seconds).
+- In Docker, Caddy on the host reaches the relay from the bridge
+  gateway, not loopback, so its `X-Forwarded-For` was ignored and every
+  client shared one address's join limit. `TRUSTED_PROXIES` (IPs or
+  CIDRs) names proxies to believe besides loopback; `docker-compose.yml`
+  sets the private ranges.
+- A key that is not a member is limited per address on queries too, as
+  on events: fresh keys per query no longer get a fresh budget each.
 
 ### Changed
 
@@ -42,13 +55,24 @@ All notable changes to this project are documented in this file.
   for others); member list reloads on a miss are limited per key and to
   one every five seconds.
 - STUN: IPv6 sources are limited by /64, at most 50000 sources are
-  tracked, and at most 200 replies a second go out in all. The docs no
+  tracked, and at most 200 replies a second go out in all; a source over
+  its own limit no longer spends the shared budget.
+- A limiter that tracks all the keys it may drops the least recently used
+  of a sample for a newcomer, instead of refusing every new key (made up
+  keys could lock real newcomers out).
+- A miss waits at most 5 seconds for a member list reload already
+  running, instead of the command's whole timeout; the command runs in
+  its own process group, killed whole on timeout. The docs no
   longer claim a reply cannot amplify (it is about 2.5 times a request).
-- Pruning loads 500 events at a time, and deletes the key packages and
+- Pruning loads 500 events at a time, and no longer stops walking back
+  when a whole batch of members' events shares one second, and deletes the key packages and
   relay lists of keys that never became members once they are as old as
   the retention period.
 - The member list takes only the first word of each line (an npub or hex
-  key), so a member named after another key no longer lets that key in;
+  key), so a member named after another key no longer lets that key in.
+  A `MEMBERS_FILE` in another layout (JSON, or keys inside other text)
+  that worked because any npub anywhere counted now lists nobody: write
+  one key per line. `noscat mesh members` output needs no change;
   an unchanged list is not rewritten to the cache; the command's pipes
   are bounded after its timeout.
 - NIP-11 states only limits the relay enforces.

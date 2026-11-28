@@ -87,25 +87,25 @@ func ParseMembers(text string) []string {
 		if len(fields) == 0 || !memberToken.MatchString(fields[0]) {
 			continue
 		}
-		for _, tok := range fields[:1] {
-			pk := tok
-			if strings.HasPrefix(tok, "npub1") {
-				_, v, err := nip19.Decode(tok)
-				if err != nil {
-					continue
-				}
-				s, ok := v.(string)
-				if !ok {
-					continue
-				}
-				pk = s
-			} else if _, err := hex.DecodeString(tok); err != nil {
+		// The first word of a line (`noscat mesh members` puts a name and
+		// state after it).
+		pk := fields[0]
+		if strings.HasPrefix(pk, "npub1") {
+			_, v, err := nip19.Decode(pk)
+			if err != nil {
 				continue
 			}
-			if !seen[pk] {
-				seen[pk] = true
-				out = append(out, pk)
+			s, ok := v.(string)
+			if !ok {
+				continue
 			}
+			pk = s
+		} else if _, err := hex.DecodeString(pk); err != nil {
+			continue
+		}
+		if !seen[pk] {
+			seen[pk] = true
+			out = append(out, pk)
 		}
 	}
 	return out
@@ -168,8 +168,10 @@ func (s MemberSource) Load(ctx context.Context) ([]string, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "sh", "-c", s.Command)
-		// The timeout kills sh; a child still holding stdout (a pipe in the
-		// command) would keep Output waiting without this.
+		// The timeout kills the whole command (sh and what it started,
+		// where process groups exist), and WaitDelay stops waiting for a
+		// child that still holds stdout.
+		ownProcessGroup(cmd)
 		cmd.WaitDelay = 5 * time.Second
 		out, err := cmd.Output()
 		if err != nil {
@@ -233,23 +235,45 @@ func (s MemberSource) Refresh(ctx context.Context, a *Allowlist, every time.Dura
 // Reloader reloads the member list on demand, at most once per interval:
 // a device that joined (or a mesh made private) moments ago is let in at
 // once instead of at the next scheduled refresh. Callers wait for a reload
-// in progress, so they see its result.
+// in progress (at most reloadWait), so they see its result; one slow
+// command does not hold every miss for its whole timeout.
 type Reloader struct {
 	Every time.Duration
 	Load  func()
 
-	mu   sync.Mutex
-	last time.Time
+	mu      sync.Mutex
+	last    time.Time
+	running chan struct{} // closed when the reload in progress ends
 }
+
+// reloadWait is how long a miss waits for someone else's reload.
+const reloadWait = 5 * time.Second
 
 func (r *Reloader) Reload() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	if ch := r.running; ch != nil {
+		r.mu.Unlock()
+		select {
+		case <-ch:
+		case <-time.After(reloadWait):
+		}
+		return
+	}
 	if time.Since(r.last) < r.Every {
+		r.mu.Unlock()
 		return
 	}
 	// Counted from the start: a slow command (up to its timeout) does not
 	// let every miss meanwhile start another one when it ends.
 	r.last = time.Now()
+	ch := make(chan struct{})
+	r.running = ch
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.running = nil
+		r.mu.Unlock()
+		close(ch)
+	}()
 	r.Load()
 }

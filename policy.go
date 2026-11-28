@@ -32,6 +32,10 @@ const giftWrapBackdate = 48 * time.Hour
 // Members' Welcomes (gift wraps too) get the full MaxContentBytes.
 const joinerMaxContent = 32 << 10
 
+// maxDeletionTags bounds a kind 5 request: a device deletes the one key
+// package it joined with (a coordinate and a k tag).
+const maxDeletionTags = 8
+
 func isNoscatKind(k int) bool {
 	switch k {
 	case KindKeyPackage, KindInbox, KindRelayList, KindGiftWrap, KindGroup:
@@ -50,6 +54,9 @@ func ownedKind(k int) bool {
 // author, by `a` coordinate (`30443:<pubkey>:<slot>`), plus `k` tags; ""
 // when it does.
 func checkDeletion(evt *nostr.Event) string {
+	if len(evt.Tags) > maxDeletionTags {
+		return fmt.Sprintf("invalid: a deletion request may have at most %d tags", maxDeletionTags)
+	}
 	prefix := fmt.Sprintf("%d:%s:", KindKeyPackage, evt.PubKey)
 	coordinates := 0
 	for _, t := range evt.Tags {
@@ -219,6 +226,13 @@ func (p *Policy) CheckEvent(evt *nostr.Event, authed, ip string) (reject bool, m
 // key), device-authored kinds by authors. Non-members may read only gift
 // wraps addressed to them and relay lists.
 func (p *Policy) CheckFilter(f nostr.Filter, authed string) (reject bool, msg string) {
+	return p.CheckFilterFrom(f, authed, "")
+}
+
+// CheckFilterFrom is CheckFilter for a connection from `ip` ("" when
+// unknown): a key that is not a member is also limited by its address,
+// so fresh keys per query do not multiply the budget.
+func (p *Policy) CheckFilterFrom(f nostr.Filter, authed, ip string) (reject bool, msg string) {
 	if authed == "" {
 		return true, "auth-required: log in with your device key"
 	}
@@ -234,6 +248,11 @@ func (p *Policy) CheckFilter(f nostr.Filter, authed string) (reject bool, msg st
 	limit := p.ReadLimit
 	if !member {
 		limit = p.JoinReadLimit
+	}
+	// The address first, as in CheckEvent: a fresh key per query must not
+	// grow the key limiter while its address is over the limit already.
+	if !member && limit != nil && ip != "" && !limit.Allow("ip:"+ipKeyString(ip)) {
+		return true, "rate-limited: too many queries"
 	}
 	if limit != nil && !limit.Allow(authed) {
 		return true, "rate-limited: too many queries"
@@ -297,7 +316,7 @@ func (p *Policy) Install(relay *khatru.Relay) {
 		return p.CheckEvent(evt, khatru.GetAuthed(ctx), connIP(ctx))
 	})
 	relay.RejectFilter = append(relay.RejectFilter, func(ctx context.Context, f nostr.Filter) (bool, string) {
-		return p.CheckFilter(f, khatru.GetAuthed(ctx))
+		return p.CheckFilterFrom(f, khatru.GetAuthed(ctx), connIP(ctx))
 	})
 	relay.RejectCountFilter = append(relay.RejectCountFilter, func(context.Context, nostr.Filter) (bool, string) {
 		return true, "blocked: this relay does not count events"
