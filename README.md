@@ -90,8 +90,8 @@ Docker works too (`docker compose up -d`), with `MEMBERS_FILE` instead of `MEMBE
 | Variable | Default | Description |
 |---|---|---|
 | `RELAY_URL` | (required) | Public `wss://` URL |
-| `MEMBERS_COMMAND` | | Command whose output lists the members (npubs or hex), e.g. `noscat mesh members` |
-| `MEMBERS_FILE` | | File listing the members; merged with the command's output |
+| `MEMBERS_COMMAND` | | Command whose output lists the members, e.g. `noscat mesh members`: one per line, the first word an npub or hex key |
+| `MEMBERS_FILE` | | File listing the members in the same layout; merged with the command's output |
 | `MEMBERS_REFRESH_SECONDS` | `60` | How often the member list is re-read |
 | `GROUPS` | | Comma-separated `#h` routing ids to serve; empty = any |
 | `RETENTION_DAYS` | `30` | Age at which group messages and gift wraps are deleted |
