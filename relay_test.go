@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -9,6 +11,9 @@ import (
 
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip19"
+	"github.com/nbd-wtf/go-nostr/nip77"
+	"github.com/nbd-wtf/go-nostr/nip77/negentropy"
+	"github.com/nbd-wtf/go-nostr/nip77/negentropy/storage/empty"
 )
 
 func mustNpub(t *testing.T, pk string) string {
@@ -27,11 +32,11 @@ type device struct {
 
 // login connects and authenticates with NIP-42. khatru sends its challenge
 // with the first auth-required refusal, so a refused probe comes first.
-func login(t *testing.T, ctx context.Context, url string) *device {
+func login(t *testing.T, ctx context.Context, url string, opts ...nostr.RelayOption) *device {
 	t.Helper()
 	sk := nostr.GeneratePrivateKey()
 	pk, _ := nostr.GetPublicKey(sk)
-	r, err := nostr.RelayConnect(ctx, url)
+	r, err := nostr.RelayConnect(ctx, url, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +194,93 @@ func TestRelayEndToEnd(t *testing.T) {
 			t.Fatalf("removed member received %q live", e.Content)
 		}
 	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+// NIP-77: a member reconciles group messages; anyone else is refused as a
+// REQ would be (NEG-OPEN runs through the same filter checks), and NIP-11
+// lists 77.
+func TestNegentropy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	members := NewAllowlist()
+	policy := &Policy{Members: members, Window: 15 * time.Minute, MaxContentBytes: 256 << 10}
+	srv := httptest.NewUnstartedServer(nil)
+	url := "ws://" + srv.Listener.Addr().String()
+	rl := newRelay(Config{RelayURL: url, RetentionDays: 30, MaxContentKB: 256}, store, policy)
+	srv.Config.Handler = rl
+	srv.Start()
+	defer srv.Close()
+
+	// NEG-MSG and the refusal are not go-nostr's own messages: they come
+	// here raw. go-nostr v0.52.3 writes a refusal as NEG-ERROR (NIP-77 says
+	// NEG-ERR) and cannot parse its own, so this matches the label's start.
+	answers := func() (nostr.RelayOption, chan string) {
+		ch := make(chan string, 8)
+		return nostr.WithCustomHandler(func(data string) {
+			if strings.HasPrefix(data, `["NEG-`) {
+				ch <- data
+			}
+		}), ch
+	}
+	mOpt, mAnswers := answers()
+	oOpt, oAnswers := answers()
+	member := login(t, ctx, url, mOpt)
+	outsider := login(t, ctx, url, oOpt)
+	members.Set([]string{member.pk})
+	h := nostr.Tags{{"h", strings.Repeat("ab", 32)}}
+	for _, c := range []string{"one", "two"} {
+		if err := member.publish(ctx, KindGroup, h, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filter := nostr.Filter{Kinds: []int{KindGroup}, Tags: nostr.TagMap{"h": {h[0][1]}}}
+	open := func(d *device, ch chan string) string {
+		neg := negentropy.New(empty.Empty{}, 1<<20)
+		msg, _ := nip77.OpenEnvelope{SubscriptionID: "catch-up", Filter: filter, Message: neg.Start()}.MarshalJSON()
+		if err := <-d.relay.Write(msg); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case data := <-ch:
+			return data
+		case <-time.After(5 * time.Second):
+			t.Fatal("no answer to NEG-OPEN")
+			return ""
+		}
+	}
+	if got := open(member, mAnswers); !strings.HasPrefix(got, `["NEG-MSG"`) {
+		t.Fatalf("member: got %s, want NEG-MSG", got)
+	}
+	if got := open(outsider, oAnswers); !strings.HasPrefix(got, `["NEG-ERR`) || !strings.Contains(got, "restricted") {
+		t.Fatalf("outsider: got %s, want a refusal", got)
+	}
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	req.Header.Set("Accept", "application/nostr+json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var info struct {
+		SupportedNIPs []int `json:"supported_nips"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, n := range info.SupportedNIPs {
+		found = found || n == 77
+	}
+	if !found {
+		t.Fatalf("NIP-11 lists %v, want 77 among them", info.SupportedNIPs)
 	}
 }
 

@@ -78,7 +78,10 @@ func newRelay(cfg Config, store *badger.BadgerBackend, policy *Policy) *khatru.R
 	relay.Info.Contact = cfg.RelayContact
 	relay.Info.URL = cfg.RelayURL
 	relay.Info.Banner = cfg.RelayBanner
-	relay.Info.SupportedNIPs = []any{1, 11, 42, 59}
+	relay.Info.SupportedNIPs = []any{1, 11, 42, 59, 77}
+	// NIP-77 (negentropy) for catching up: NEG-OPEN runs through the same
+	// RejectFilter as a REQ, so the member, login and #h checks apply.
+	relay.Negentropy = true
 	relay.Info.Limitation = &nip11.RelayLimitationDocument{
 		MaxMessageLength: 2 * cfg.MaxContentKB << 10,
 		MaxSubscriptions: 20,
@@ -96,7 +99,7 @@ func newRelay(cfg Config, store *badger.BadgerBackend, policy *Policy) *khatru.R
 	// refuses kind 5, so state the real list.
 	relay.OverwriteRelayInformation = append(relay.OverwriteRelayInformation,
 		func(_ context.Context, _ *http.Request, info nip11.RelayInformationDocument) nip11.RelayInformationDocument {
-			info.SupportedNIPs = []any{1, 11, 42, 59}
+			info.SupportedNIPs = []any{1, 11, 42, 59, 77}
 			return info
 		})
 

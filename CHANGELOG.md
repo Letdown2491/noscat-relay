@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- NIP-77 (negentropy) for catching up, listed in NIP-11. NEG-OPEN goes
+  through the same filter checks as a query (members only, scoped by
+  `#h`, after login). Noscat 0.8.0 reconciles group messages with it
+  instead of paging back through them by time.
+
 ## [0.3.0] (2026-11-27)
 
 ### Added

@@ -27,6 +27,7 @@ Everything else is refused. A device that is not a member yet can still join thr
 - **Retention**: group messages, gift wraps and deletion requests are deleted after 30 days (configurable). A device offline for longer cannot catch up and must rejoin. Relay lists and key packages are replaceable and kept.
 - **Timestamps**: within 15 minutes of now; gift wraps may be backdated up to two days, as NIP-59 allows.
 - **Rate limits** per logged-in member, and per joining device and per IP. Group messages and gift wraps are signed by a fresh random key per event, so limits by author would not work.
+- **Catching up**: NIP-77 (negentropy) for members, under the same checks as a query, so a device back from a long absence fetches only what it lacks. Noscat 0.8.0 and later use it.
 - **Storage**: badger on disk, synchronous writes (a lost commit would split the mesh), tuned for a 1 GB box.
 
 ## Running it
