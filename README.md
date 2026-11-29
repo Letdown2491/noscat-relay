@@ -8,6 +8,15 @@ Run in place of public relays, it keeps a mesh's metadata off third-party infras
 
 Forked from [nip46-relay](https://github.com/Letdown2491/nip46-relay), itself based on [Bunklay](https://github.com/dezh-tech/ddsr) from dezh-tech. Built on [khatru](https://github.com/fiatjaf/khatru).
 
+In short:
+
+- **Members only.** Every connection logs in with its device key, and the member list comes from the mesh itself.
+- **Nothing readable.** Group messages and invitations are end-to-end encrypted; the relay cannot open them.
+- **One small server.** A single static binary with built-in storage, and optional STUN so your devices need no public one.
+- **Quick to catch up.** NIP-77, so a device back from a long absence fetches only what it missed.
+
+[What it accepts](#what-it-accepts) · [Running it](#running-it) · [Updating](#updating) · [Configuration](#configuration) · [Moving a mesh onto it](#moving-a-mesh-onto-it) · [Changelog](CHANGELOG.md)
+
 ## What it accepts
 
 Every connection logs in with its device key (NIP-42) before it reads or writes anything.
@@ -85,6 +94,19 @@ relay.example.com {
 
 Docker works too (`docker compose up -d`), with `MEMBERS_FILE` instead of `MEMBERS_COMMAND`, since a container cannot reach the host's noscat.
 
+## Updating
+
+Read the [changelog](CHANGELOG.md) first: a release may change what a setting accepts. Then download the new binary beside the old one, replace it and restart (on ARM, use `noscat-relay-linux-arm64`):
+
+```bash
+cd ~/noscat-relay
+curl -fsSL -o noscat-relay.new https://github.com/Letdown2491/noscat-relay/releases/latest/download/noscat-relay-linux-amd64
+chmod +x noscat-relay.new && mv noscat-relay.new noscat-relay
+systemctl --user restart noscat-relay
+```
+
+From 0.4.0, `MEMBERS_FILE` needs one member per line, with the npub or hex key as the first word. `noscat mesh members` output already has that layout. Files in JSON, or with keys inside other text, no longer work.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -130,3 +152,7 @@ go test -race ./...
 ```
 
 The tests include an end-to-end run against a live relay: a member, a joining device and an outsider log in and exercise every rule.
+
+## License
+
+MIT
