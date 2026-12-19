@@ -3,6 +3,8 @@ services:
     build: .
     container_name: noscat-relay
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:3340:3340"
       # STUN (only with STUN_ADDR=":3478" in .env): devices reach it

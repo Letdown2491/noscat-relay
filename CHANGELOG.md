@@ -2,6 +2,35 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.0] (unreleased)
+
+The relay is now written in Rust. Updating is replacing the binary and restarting: settings and addresses are the same, and so are the rules for members, and the stored events move over by themselves.
+
+### Security
+
+- A query for gift wraps with `limit: 0` got past the rules in every earlier version: a connection that never logged in received new gift wraps as they arrived. Their contents are encrypted, but they name the device being invited.
+- A query by `ids` ignored the rest of its filter.
+- A key that is not a member could store events of up to 512 KB by filling them with tags, since only the content counted towards its limit. The whole event counts now, up to 48 KB and 50 tags; a member's may have 1000 tags.
+- Events from keys that are not members share 64 MB of storage. When it is full, the oldest from whichever address holds the most make room. Before, strangers could fill the disk.
+- Strangers can no longer slow the relay down for members, or fill its memory: before the login only small messages are read, it has to come within a minute, and keys that are not members get fewer subscriptions, smaller queries and two turns at the database at a time.
+- A device removed from the mesh while it was still reading an answer could receive group messages sent after its removal. The answer ends now.
+- Signatures are checked after the rate limits, so that a stranger cannot keep the relay busy with bad ones, and a connection is closed after 10 failed logins.
+- One address may have 256 open connections, and one connection's open subscriptions may take about 4 MB of memory. All together, 4096 connections may be open.
+- The database is readable only by the user the relay runs as.
+
+### Changed
+
+- Events are stored in a new format. The first start moves those of 0.4 over, which takes up to half a minute, and leaves the old database in place (README, "Updating from 0.4").
+- Lighter and faster. With 30000 events and 100 devices online it peaks at about 25 MB of memory against 223 MB, answers queries two to four times as fast, takes in events from many devices twenty times as fast, and does nearly nothing while idle. The database is larger: 74 MB against 43 MB for those events.
+- A device that joins right after another one is let in at once. Its first messages were refused when the member list had been re-read less than five seconds before.
+- A NEG-OPEN sent before the login is answered after it, and refusals carry NIP-77's `NEG-ERR` label (it was `NEG-ERROR`, which clients could not read).
+- A client that falls too far behind on live events is disconnected, so that it reconnects and catches up instead of missing some.
+- One connection may have 128 open subscriptions, 64 filters in a query and 5000 values in a filter.
+- Events past their expiration (NIP-40) are refused, and no longer served. NIP-11 lists NIP-40 and NIP-70, which the relay follows.
+- A slow refresh of the member list can no longer undo a newer one and shut out a device that just joined.
+- 0 for `MEMBER_RATE_PER_MINUTE` or `ACCEPT_WINDOW_IN_MINUTES`, which refused everything, is now an error at the start.
+- `GOMEMLIMIT` no longer does anything.
+
 ## [0.4.0] (2026-11-29)
 
 ### Added

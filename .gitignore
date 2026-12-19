@@ -1,4 +1,7 @@
 # Binaries
+target/
+noscat-relay-export
+dist/
 noscat-relay
 *.exe
 

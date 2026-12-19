@@ -1,34 +1,8 @@
-# Git
-.git/
-.gitignore
-
-# Docker
-.dockerignore
-Dockerfile
-docker-compose.yml
-
-# Data directories
-data/
-noscat-relay-data/
-
-# Binary
-noscat-relay
-
-# Environment
-.env
-.env.example
-
-# Documentation
-README.md
-Caddyfile.example
-LICENSE
-
-# IDE
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# OS
-.DS_Store
-Thumbs.db
+# Only what the build copies.
+*
+!Cargo.toml
+!Cargo.lock
+!src
+!static
+!build.rs
+!migrate

@@ -1,0 +1,52 @@
+[package]
+name = "noscat-relay"
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "A members-only Nostr relay for one Noscat mesh."
+repository = "https://github.com/Letdown2491/noscat-relay"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+dotenvy = "0.15"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+hex = "0.4"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ipnet = "2"
+negentropy = "0.5"
+nostr = { version = "0.45", default-features = false, features = ["std", "os-rng"] }
+rand = "0.9"
+rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+socket2 = "0.6"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+reqwest = { version = "0.13", default-features = false }
+tempfile = "3"
+tokio-tungstenite = "0.29"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+doc_markdown = "allow"
+format_push_string = "allow"
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+many_single_char_names = "allow"
+assert_is_empty = "allow"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

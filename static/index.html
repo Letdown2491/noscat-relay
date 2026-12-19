@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    {{if .Icon}}<link rel="icon" href="{{.Icon}}" type="image/x-icon" />{{end}}
-    <title>{{.Name}}</title>
+    {{icon_link}}
+    <title>{{name}}</title>
     <style>
         :root { color-scheme: dark; --accent: #c084fc; --muted: #d1d5db; --faint: #9ca3af; --card: rgba(31, 41, 55, 0.5); --line: #374151; }
         * { box-sizing: border-box; }
@@ -40,18 +40,16 @@
     <main>
         <div class="wrap">
             <header>
-                {{if .Icon}}<a href="{{.Icon}}"><img src="{{.Icon}}" alt="" /></a>{{end}}
-                <h1>{{.Name}}</h1>
-                <p>{{.Description}}</p>
+                {{icon}}
+                <h1>{{name}}</h1>
+                <p>{{description}}</p>
             </header>
 
             <section>
                 <h2>Connection</h2>
                 <table>
                     <tbody>
-                        <tr><td>WebSocket:</td><td><code>{{.URL}}</code></td></tr>
-                        {{if .PubKey}}<tr><td>Operator:</td><td><a href="nostr:{{.PubKey}}">View on Nostr</a></td></tr>{{end}}
-                        {{if .Contact}}<tr><td>Contact:</td><td>{{.Contact}}</td></tr>{{end}}
+                        {{connection}}
                     </tbody>
                 </table>
             </section>
@@ -61,8 +59,8 @@
                 <table>
                     <tbody>
                         <tr><td>Purpose:</td><td>Members-only relay for a Noscat mesh</td></tr>
-                        <tr><td>Supported NIPs:</td><td>{{.SupportedNIPs}}</td></tr>
-                        <tr><td>Version:</td><td>{{.Version}}</td></tr>
+                        <tr><td>Supported NIPs:</td><td>{{nips}}</td></tr>
+                        <tr><td>Version:</td><td>{{version}}</td></tr>
                     </tbody>
                 </table>
             </section>
