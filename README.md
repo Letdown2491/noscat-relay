@@ -2,7 +2,9 @@
 
 A members-only Nostr relay for one [Noscat](https://github.com/Letdown2491/noscat) mesh. It carries only Noscat's events, and only for the mesh's devices.
 
-Setting up a whole private mesh (this relay, a reachable member, your devices) step by step: [Noscat's private mesh guide](https://github.com/Letdown2491/noscat/blob/main/docs/private-mesh.md).
+**Do you need it?** Since Noscat 0.11.0 every device is a relay for its own mesh, built from this same code, so a new mesh needs no separate relay. Run this one for a mesh that has not switched yet (keep it running until `noscat mesh relays` says `built in`), or as a last resort for devices that can reach no member.
+
+Setting it up from nothing, with a domain and HTTPS, step by step: [the private mesh guide for Noscat 0.10](https://github.com/Letdown2491/noscat/blob/v0.10.0/docs/private-mesh.md). A mesh without this relay: [the current guide](https://github.com/Letdown2491/noscat/blob/main/docs/private-mesh.md).
 
 Run in place of public relays, it keeps a mesh's metadata off third-party infrastructure: which devices are in it, who gets invited, when each device is online. The storage load (adverts every two minutes per device) lands on your box instead of someone else's. Design and rationale: [Noscat#18](https://github.com/Letdown2491/noscat/issues/18).
 
@@ -157,7 +159,7 @@ noscat mesh relays         # check
 
 New devices join with a member's QR (`noscat mesh qr`, or the one `noscat up` prints), which now names the relay: `noscat:npub1...?relay=wss%3A%2F%2Frelay.example.com`. Scanning it in the apps, or `noscat mesh join '<that code>'`, joins through this relay alone. When the member whose QR was scanned is the Noscat service on this server, approve the request there with `noscat mesh requests` (it asks y/n for each device that asked to join).
 
-A new mesh can start here directly: `noscat --relay wss://relay.example.com up`, then `noscat mesh create <name>` and `noscat mesh private`.
+A mesh made with Noscat 0.11.0 or newer uses its own devices as relays from the start. To give it this relay as a last resort: `noscat mesh relays add wss://relay.example.com`. With Noscat 0.10 a new mesh can start here directly: `noscat --relay wss://relay.example.com up`, then `noscat mesh create <name>` and `noscat mesh private`.
 
 ## Development
 

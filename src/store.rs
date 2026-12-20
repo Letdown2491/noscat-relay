@@ -315,6 +315,11 @@ impl Store {
         }
         doomed.sort_unstable();
         doomed.dedup();
+        self.drop_rows(&doomed)?;
+        Ok(doomed.len())
+    }
+
+    fn drop_rows(&self, doomed: &[i64]) -> Result<()> {
         for step in doomed.chunks(PRUNE_STEP) {
             let mut w = lock(&self.writer);
             let tx = w.transaction()?;
@@ -329,7 +334,33 @@ impl Store {
             let mut pages = q.query([])?;
             while pages.next()?.is_some() {}
         }
-        Ok(doomed.len())
+        Ok(())
+    }
+
+    /// Bytes in use, free pages aside.
+    pub fn size(&self) -> Result<u64> {
+        let c = self.reader()?;
+        let get = |p: &str| c.query_row(&format!("PRAGMA {p}"), [], |r| r.get::<_, i64>(0));
+        let pages = get("page_count")? - get("freelist_count")?;
+        Ok(u64::try_from(pages * get("page_size")?).unwrap_or_default())
+    }
+
+    /// Drop the oldest group messages and gift wraps until what is stored
+    /// takes at most `max` bytes.
+    pub fn shrink(&self, max: u64) -> Result<usize> {
+        let mut gone = 0;
+        while self.size()? > max {
+            let oldest = {
+                let c = self.reader()?;
+                rows(&c, "SELECT row FROM events WHERE kind IN (?, ?) ORDER BY at LIMIT ?", params![GROUP, GIFT_WRAP, int(PRUNE_STEP as u64)])?
+            };
+            if oldest.is_empty() {
+                break;
+            }
+            self.drop_rows(&oldest)?;
+            gone += oldest.len();
+        }
+        Ok(gone)
     }
 }
 
@@ -619,6 +650,24 @@ mod tests {
         }
         assert_eq!(s.find(&Filter::new(), 10).unwrap().len(), 1);
         assert_eq!(s.prune(0, &HashSet::new()).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_oldest_go_when_there_is_too_much() {
+        let (_d, s) = open();
+        let k = Keys::generate();
+        s.save(&ev(&k, INBOX, 1, &[]), &[], None).unwrap();
+        let long = "x".repeat(1000);
+        for at in 0..3000 {
+            s.save(&ev(&Keys::generate(), GROUP, 100 + at, &[["h", "a"], ["x", &long]]), &[], None).unwrap();
+        }
+        let max = s.size().unwrap() / 2;
+        assert_eq!(s.shrink(u64::MAX).unwrap(), 0);
+        assert!(s.shrink(max).unwrap() > 0);
+        assert!(s.size().unwrap() <= max);
+        let left = s.find(&Filter::new().kind(Kind::from(GROUP)), 3000).unwrap();
+        assert!(left.len() > 500 && left.iter().all(|e| e.at > 1000), "{}", left.len());
+        assert_eq!(s.find(&Filter::new().kind(Kind::from(INBOX)), 1).unwrap().len(), 1);
     }
 
     #[test]

@@ -37,6 +37,14 @@ pub struct Config {
     pub contact: Option<String>,
     pub icon: Option<String>,
     pub banner: Option<String>,
+    /// For a host program, which may run on a phone: how much to store, the
+    /// oldest group messages and gift wraps going first, and how many KB one
+    /// member may add in an hour. 0 for no limit.
+    pub max_store_bytes: u64,
+    pub member_kb_per_hour: u32,
+    /// Log in devices whose clock is off. For a host program that knows who
+    /// is at the other end.
+    pub any_clock: bool,
 }
 
 impl Config {
@@ -82,6 +90,9 @@ impl Config {
             contact: get("RELAY_CONTACT"),
             icon: get("RELAY_ICON"),
             banner: get("RELAY_BANNER"),
+            max_store_bytes: 0,
+            member_kb_per_hour: 0,
+            any_clock: false,
         })
     }
 

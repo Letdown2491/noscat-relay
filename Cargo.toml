@@ -6,7 +6,10 @@ rust-version = "1.89"
 license = "MIT"
 description = "A members-only Nostr relay for one Noscat mesh."
 repository = "https://github.com/Letdown2491/noscat-relay"
-publish = false
+readme = "README.md"
+keywords = ["nostr", "relay", "mesh", "noscat"]
+categories = ["network-programming"]
+exclude = ["dist", "migrate", "tests", "docker-compose.yml", "Dockerfile", "Caddyfile.example", ".github"]
 
 [dependencies]
 anyhow = "1"

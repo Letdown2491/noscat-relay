@@ -52,8 +52,14 @@ const MAX_PER_ADDRESS: usize = 256;
 /// Open WebSockets in all: each takes some 40 KB.
 const MAX_OPEN: usize = 4096;
 
+/// The same for a relay inside a device: a member has one connection, and a
+/// new one while the old is not known to be dead.
+const EMBEDDED_PER_ADDRESS: usize = 8;
+const EMBEDDED_OPEN: usize = 512;
+
 #[derive(Default)]
 struct Count {
+    limits: Option<(usize, usize)>,
     by_address: HashMap<String, usize>,
     all: usize,
 }
@@ -70,7 +76,8 @@ impl Slot {
     fn take(open: &Open, key: String) -> Option<Self> {
         let mut m = lock(open);
         let held = m.by_address.get(&key).copied().unwrap_or_default();
-        if held >= MAX_PER_ADDRESS || m.all >= MAX_OPEN {
+        let (each, all) = m.limits.unwrap_or((MAX_PER_ADDRESS, MAX_OPEN));
+        if held >= each || m.all >= all {
             return None;
         }
         m.all += 1;
@@ -127,7 +134,7 @@ pub async fn serve(listener: TcpListener, relay: Arc<Relay>, mut stopping: watch
             let router = router.clone();
             async move { router.oneshot(req.map(axum::body::Body::new)).await.map_err(|e: Infallible| e) }
         });
-        let io = TokioIo::new(StallGuard::new(tcp));
+        let io = TokioIo::new(StallGuard::tcp(tcp));
         let http = server.serve_connection(io, service).with_upgrades();
         tokio::spawn(async move {
             tokio::pin!(http);
@@ -146,6 +153,45 @@ pub async fn serve(listener: TcpListener, relay: Arc<Relay>, mut stopping: watch
     }
     drop((listener, router, app));
     let _ = tokio::time::timeout(DRAIN, drained.recv()).await;
+}
+
+/// Serves connections that are not TCP: streams from mesh members.
+#[derive(Clone)]
+pub struct Embedded {
+    router: Router,
+    stopping: watch::Receiver<bool>,
+    _stop: Arc<watch::Sender<bool>>,
+}
+
+impl Embedded {
+    pub fn new(relay: Arc<Relay>) -> Self {
+        let (stop, stopping) = watch::channel(false);
+        let (alive, _) = mpsc::channel(1);
+        let limits = Some((EMBEDDED_PER_ADDRESS, EMBEDDED_OPEN));
+        let open = Arc::new(Mutex::new(Count { limits, ..Count::default() }));
+        let app = App { relay, stopping: stopping.clone(), alive, open };
+        Self { router: Router::new().fallback(handle).with_state(app), stopping, _stop: Arc::new(stop) }
+    }
+
+    pub async fn serve<S>(&self, io: S, peer: SocketAddr)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let router = self.router.clone();
+        let mut stopping = self.stopping.clone();
+        let service = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
+            req.extensions_mut().insert(ConnectInfo(peer));
+            let router = router.clone();
+            async move { router.oneshot(req.map(axum::body::Body::new)).await.map_err(|e: Infallible| e) }
+        });
+        let mut server = hyper::server::conn::http1::Builder::new();
+        server.timer(TokioTimer::new()).header_read_timeout(HEADER_WAIT);
+        let http = server.serve_connection(TokioIo::new(StallGuard::new(io)), service).with_upgrades();
+        tokio::select! {
+            r = http => if let Err(e) = r { debug!("{peer}: {e}"); },
+            () = stopped(&mut stopping) => {}
+        }
+    }
 }
 
 async fn handle(
@@ -285,24 +331,30 @@ fn page(c: &Config) -> String {
 
 /// A connection that fails once its client has taken nothing for
 /// [`WRITE_STALL`], rather than hold its memory for as long as it likes.
-struct StallGuard {
-    tcp: TcpStream,
+struct StallGuard<S> {
+    tcp: S,
     stalled: Option<Pin<Box<Sleep>>>,
 }
 
-impl StallGuard {
-    fn new(tcp: TcpStream) -> Self {
+impl StallGuard<TcpStream> {
+    fn tcp(tcp: TcpStream) -> Self {
         let _ = tcp.set_nodelay(true);
         let _ = socket2::SockRef::from(&tcp).set_send_buffer_size(SEND_BUFFER);
+        Self::new(tcp)
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> StallGuard<S> {
+    fn new(tcp: S) -> Self {
         Self { tcp, stalled: None }
     }
 }
 
-impl StallGuard {
+impl<S: AsyncRead + AsyncWrite + Unpin> StallGuard<S> {
     fn write(
         &mut self,
         cx: &mut Context<'_>,
-        f: impl FnOnce(Pin<&mut TcpStream>, &mut Context<'_>) -> Poll<std::io::Result<usize>>,
+        f: impl FnOnce(Pin<&mut S>, &mut Context<'_>) -> Poll<std::io::Result<usize>>,
     ) -> Poll<std::io::Result<usize>> {
         if let Poll::Ready(r) = f(Pin::new(&mut self.tcp), cx) {
             self.stalled = None;
@@ -315,13 +367,13 @@ impl StallGuard {
     }
 }
 
-impl AsyncRead for StallGuard {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for StallGuard<S> {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.tcp).poll_read(cx, buf)
     }
 }
 
-impl AsyncWrite for StallGuard {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for StallGuard<S> {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
         self.write(cx, |tcp, cx| tcp.poll_write(cx, buf))
     }
@@ -360,7 +412,7 @@ mod tests {
         let mut client = TcpStream::connect(l.local_addr().unwrap()).await.unwrap();
         let tcp = l.accept().await.unwrap().0;
         socket2::SockRef::from(&client).set_recv_buffer_size(64 << 10).unwrap();
-        let mut g = StallGuard::new(tcp);
+        let mut g = StallGuard::tcp(tcp);
         let write = tokio::spawn(async move { g.write_all(&vec![0; 4 << 20]).await });
         let mut buf = [0; 2000];
         for _ in 0..400 {

@@ -327,7 +327,7 @@ impl Conn {
         if e.kind.as_u16() != 22242 {
             return Err("invalid: not a login event".into());
         }
-        if e.created_at.as_secs().abs_diff(Timestamp::now().as_secs()) > LOGIN_WINDOW_SECS {
+        if !self.relay.config.any_clock && e.created_at.as_secs().abs_diff(Timestamp::now().as_secs()) > LOGIN_WINDOW_SECS {
             return Err("invalid: the login is too old, or this device's clock is off".into());
         }
         if tag_value(e, "challenge") != Some(&self.challenge) {

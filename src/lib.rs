@@ -13,6 +13,7 @@ mod store;
 mod stun;
 mod upgrade;
 
+use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::future::Future;
 use std::hash::RandomState;
@@ -26,6 +27,8 @@ use tokio::sync::{Semaphore, broadcast, watch};
 use tracing::{info, warn};
 
 pub use config::Config;
+pub use http::Embedded;
+pub use policy::stored_size;
 use members::Members;
 use policy::Policy;
 use store::Store;
@@ -56,6 +59,11 @@ pub struct Relay {
 impl Relay {
     pub fn open(config: Config) -> Result<Arc<Self>> {
         config.check()?;
+        Self::open_embedded(config)
+    }
+
+    /// For a host program that sets the members itself.
+    pub fn open_embedded(config: Config) -> Result<Arc<Self>> {
         let dir = &config.working_dir;
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let db = config.database();
@@ -119,13 +127,66 @@ impl Relay {
         Ok(())
     }
 
+    pub fn set_members(&self, members: HashSet<PublicKey>) {
+        self.policy.members.set(members);
+    }
+
+    /// Those of `ids` this relay holds.
+    pub async fn held(&self, ids: Vec<EventId>) -> Result<HashSet<EventId>> {
+        let mut out = HashSet::new();
+        for some in ids.chunks(200) {
+            let f = Filter::new().ids(some.to_vec());
+            let found = self.db(move |s| {
+                let found = s.find(&f, 200)?;
+                Ok(found.iter().map(|x| EventId::from_byte_array(x.id)).collect::<Vec<_>>())
+            }).await?;
+            out.extend(found);
+        }
+        Ok(out)
+    }
+
+    /// Keep an event the host program got elsewhere; true when it is new.
+    pub async fn keep(&self, e: &Event) -> Result<bool> {
+        let newest = Timestamp::now().as_secs() + self.config.window_secs;
+        if stored_size(e) > self.config.max_content + policy::ROOM_FOR_TAGS || e.created_at.as_secs() > newest {
+            return Ok(false);
+        }
+        let stored = e.clone();
+        let new = matches!(self.db(move |s| s.save(&stored, &[], None)).await?, store::Saved::New);
+        if new {
+            let _ = self.live.send(Arc::new(Live { event: e.clone(), json: e.as_json() }));
+        }
+        Ok(new)
+    }
+
+    /// Pruning, and STUN when configured, for as long as it is polled.
+    pub async fn background(self: Arc<Self>) -> Result<()> {
+        if let Some(addr) = &self.config.stun_addr {
+            // The relay does without it: the port may be taken.
+            match stun::Server::bind(addr, self.config.stun_rate).await {
+                // Together, so that both stop when this is dropped.
+                Ok(s) => {
+                    tokio::join!(s.serve(), self.prune_loop());
+                    return Ok(());
+                }
+                Err(e) => warn!("no STUN on {addr}: {e:#}"),
+            }
+        }
+        self.prune_loop().await;
+        Ok(())
+    }
+
     async fn prune_loop(self: Arc<Self>) {
         let mut tick = tokio::time::interval(PRUNE_EVERY);
         loop {
             tick.tick().await;
             let cutoff = Timestamp::now().as_secs().saturating_sub(self.config.retention_days * 86400);
             let members = self.policy.members.all();
-            match self.db(move |s| s.prune(cutoff, &members)).await {
+            let max = match self.config.max_store_bytes {
+                0 => u64::MAX,
+                n => n,
+            };
+            match self.db(move |s| Ok(s.prune(cutoff, &members)? + s.shrink(max)?)).await {
                 Ok(0) => {}
                 Ok(n) => info!("pruned {n} events"),
                 Err(e) => warn!("prune: {e}"),

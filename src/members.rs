@@ -123,6 +123,9 @@ impl Members {
     /// ago. One that comes too soon after the last reload waits the gap out
     /// instead of being turned away: devices join right after one another.
     pub async fn reload(&self, pk: &PublicKey) {
+        if self.source.file.is_none() && self.source.command.is_none() {
+            return;
+        }
         let came = Instant::now();
         let Ok(mut last) = tokio::time::timeout(RELOAD_WAIT, self.reload.lock()).await else { return };
         // Others may have waited too: one reload serves them all.

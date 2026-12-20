@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use nostr::prelude::*;
 
@@ -40,6 +41,8 @@ const JOINER_MAX_TAGS: usize = 50;
 const NET_SHARE: u32 = 10;
 /// Noscat's events have a few tags each. Every tag takes room in the index.
 const MAX_TAGS: usize = 1000;
+/// What an event may take besides the largest content.
+pub const ROOM_FOR_TAGS: usize = 16 << 10;
 /// A device deletes the one key package it joined with.
 const MAX_DELETION_TAGS: usize = 8;
 
@@ -85,6 +88,7 @@ pub struct Policy {
     window_secs: u64,
     max_content: usize,
     member_writes: RateLimiter,
+    member_kb: Option<RateLimiter>,
     joiner_writes: Joiners,
     member_reads: RateLimiter,
     joiner_reads: Joiners,
@@ -107,6 +111,14 @@ pub fn is_stored(kind: u16) -> bool {
 
 fn is_noscat(kind: u16) -> bool {
     matches!(kind, KEY_PACKAGE | INBOX | RELAY_LIST | GIFT_WRAP | GROUP)
+}
+
+/// About what storing an event takes: its JSON, and its tags again in the
+/// index.
+pub fn stored_size(e: &Event) -> usize {
+    const FIXED: usize = 512;
+    let tags: usize = e.tags.iter().flat_map(|t| t.as_slice()).map(|v| v.len() + 16).sum();
+    FIXED + e.content.len() + 2 * tags
 }
 
 /// The value of the first tag of this name.
@@ -155,6 +167,8 @@ impl Policy {
             window_secs: c.window_secs,
             max_content: c.max_content,
             member_writes: RateLimiter::per_minute(c.member_rate, MAX_KEYS),
+            member_kb: (c.member_kb_per_hour > 0)
+                .then(|| RateLimiter::new(c.member_kb_per_hour, Duration::from_secs(3600), MAX_KEYS)),
             joiner_writes: Joiners::per_minute(c.join_rate),
             member_reads: RateLimiter::per_minute(MEMBER_READS, MAX_KEYS),
             joiner_reads: Joiners::per_minute(JOINER_READS),
@@ -245,8 +259,13 @@ impl Policy {
                 ));
             }
         }
-        let allowed =
-            if member { self.member_writes.allow(&authed.to_hex()) } else { self.joiner_writes.allow(authed, ip) };
+        let allowed = if member {
+            let key = authed.to_hex();
+            let kb = || u32::try_from(stored_size(e).div_ceil(1024)).unwrap_or(u32::MAX);
+            self.member_writes.allow(&key) && self.member_kb.as_ref().is_none_or(|l| l.allow_many(&key, kb()))
+        } else {
+            self.joiner_writes.allow(authed, ip)
+        };
         if allowed { Ok(member) } else { Err("rate-limited: slow down".into()) }
     }
 
@@ -340,6 +359,21 @@ mod tests {
             .custom_created_at(Timestamp::from(NOW.checked_add_signed(-age).unwrap()))
             .finalize(k)
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_member_of_an_embedded_relay_has_a_budget_in_bytes_tags_included() {
+        let mut c = Config::from_lookup(|_| None).unwrap();
+        c.member_kb_per_hour = 100;
+        let members = Arc::new(Members::new(MemberSource::default()));
+        let (a, b) = (Keys::generate(), Keys::generate());
+        members.set(HashSet::from([a.public_key(), b.public_key()]));
+        let t = Test { p: Policy::new(&c, members), member: a, joiner: b };
+        let long = "x".repeat(40 << 10);
+        let heavy = ev(&Keys::generate(), GROUP, 0, &[["h", "aa"], ["x", &long]], "");
+        assert!(t.event(&heavy, &t.member).await.is_ok());
+        assert!(t.event(&heavy, &t.member).await.is_err());
+        assert!(t.event(&heavy, &t.joiner).await.is_ok(), "each has its own");
     }
 
     impl Test {

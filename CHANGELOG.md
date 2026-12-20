@@ -30,6 +30,7 @@ The relay is now written in Rust. Updating is replacing the binary and restartin
 - A slow refresh of the member list can no longer undo a newer one and shut out a device that just joined.
 - 0 for `MEMBER_RATE_PER_MINUTE` or `ACCEPT_WINDOW_IN_MINUTES`, which refused everything, is now an error at the start.
 - `GOMEMLIMIT` no longer does anything.
+- The relay is also a library (`noscat-relay` on crates.io). From 0.11.0, Noscat runs it inside every device, and a mesh that has switched to those needs this relay only as a last resort.
 
 ## [0.4.0] (2026-11-29)
 

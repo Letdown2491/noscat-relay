@@ -56,7 +56,16 @@ impl RateLimiter {
         self.allow_at(key, Instant::now())
     }
 
+    /// Something that counts as `n`.
+    pub fn allow_many(&self, key: &str, n: u32) -> bool {
+        self.take(key, n, Instant::now())
+    }
+
     fn allow_at(&self, key: &str, now: Instant) -> bool {
+        self.take(key, 1, now)
+    }
+
+    fn take(&self, key: &str, n: u32, now: Instant) -> bool {
         let mut s = lock(&self.state);
         if !s.new.contains_key(key) {
             if s.new.len() >= self.half || now.duration_since(s.since) >= self.window * 2 {
@@ -70,10 +79,10 @@ impl RateLimiter {
         let refill = now.duration_since(b.at).as_secs_f64() * self.per_sec;
         b.tokens = (b.tokens + refill).min(self.burst);
         b.at = now;
-        if b.tokens < 1.0 {
+        if b.tokens < f64::from(n) {
             return false;
         }
-        b.tokens -= 1.0;
+        b.tokens -= f64::from(n);
         true
     }
 
