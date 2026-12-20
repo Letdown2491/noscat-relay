@@ -28,7 +28,7 @@ use tracing::{info, warn};
 
 pub use config::Config;
 pub use http::Embedded;
-pub use policy::stored_size;
+pub use policy::{NOT_A_MEMBER, stored_size};
 use members::Members;
 use policy::Policy;
 use store::Store;

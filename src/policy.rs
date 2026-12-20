@@ -56,7 +56,8 @@ const MISS_RELOADS: u32 = 2;
 const MAX_KEYS: usize = 100_000;
 
 pub const AUTH_REQUIRED: &str = "auth-required: log in with your device key";
-const NOT_A_MEMBER: &str = "restricted: group messages are for mesh members only";
+/// What a device that is not a member is told about group messages.
+pub const NOT_A_MEMBER: &str = "restricted: group messages are for mesh members only";
 const OWN_PACKAGES: &str = "restricted: delete only your own key packages, by coordinate";
 
 pub type Verdict = Result<(), String>;
