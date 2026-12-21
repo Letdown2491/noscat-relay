@@ -200,7 +200,21 @@ impl Relay {
         f: impl FnOnce(&Store) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T> {
         let store = self.store.clone();
-        Ok(tokio::task::spawn_blocking(move || f(&store)).await??)
+        Ok(tokio::task::spawn_blocking(move || {
+            if store.is_closed() {
+                return Err(anyhow::anyhow!("the relay is closed"));
+            }
+            Ok(f(&store)?)
+        })
+        .await??)
+    }
+
+    /// Close the relay's database files now. An embedding program calls it
+    /// when it stops, so its data folder can be deleted at once (on Windows
+    /// an open file cannot be). Anything asked of the store afterwards fails.
+    pub async fn close(&self) {
+        let store = self.store.clone();
+        let _ = tokio::task::spawn_blocking(move || store.close()).await;
     }
 }
 

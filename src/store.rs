@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeSet, BinaryHeap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -45,6 +46,8 @@ pub struct Store {
     readers: Mutex<Vec<Connection>>,
     returned: Condvar,
     guest_room: i64,
+    /// Set by [`Store::close`]: its files are closed.
+    closed: AtomicBool,
 }
 
 /// Where an event that is not from a member came from.
@@ -71,7 +74,10 @@ impl std::ops::Deref for Reader<'_> {
 
 impl Drop for Reader<'_> {
     fn drop(&mut self) {
-        lock(&self.store.readers).extend(self.c.take());
+        // A reader out when the store closed is closed with it.
+        if !self.store.is_closed() {
+            lock(&self.store.readers).extend(self.c.take());
+        }
         self.store.returned.notify_one();
     }
 }
@@ -182,7 +188,26 @@ impl Store {
             readers: Mutex::new(readers),
             returned: Condvar::new(),
             guest_room: GUEST_BYTES,
+            closed: AtomicBool::new(false),
         })
+    }
+
+    /// Close the database files now, rather than when the last handle to
+    /// the store goes: a file that is still open cannot be deleted on
+    /// Windows. What is still running finishes first; anything after fails.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        if let Ok(empty) = Connection::open_in_memory() {
+            // The writer's connection closes last, which folds the
+            // write-ahead log into the database and removes it.
+            lock(&self.readers).clear();
+            drop(std::mem::replace(&mut *lock(&self.writer), empty));
+        }
+        self.returned.notify_all();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// What the old relay's database looked like when its events were moved
@@ -202,6 +227,12 @@ impl Store {
     fn reader(&self) -> Result<Reader<'_>> {
         let mut free = lock(&self.readers);
         loop {
+            if self.is_closed() {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+                    Some("the store is closed".into()),
+                ));
+            }
             if let Some(c) = free.pop() {
                 let mut r = Reader { store: self, c: Some(c) };
                 let until = Instant::now() + QUERY_MAX;
@@ -749,6 +780,21 @@ mod tests {
         let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n";
         assert!(c.query_row(endless, [], |r| r.get::<_, i64>(0)).is_err());
         assert!(t.elapsed() < QUERY_MAX * 2);
+    }
+
+    /// Closed, the store lets go of its files at once (the write-ahead log
+    /// folded in and gone), and what comes after fails instead of reopening.
+    #[test]
+    fn a_closed_store_lets_go_of_its_files() {
+        let (d, s) = open();
+        s.save(&ev(&Keys::generate(), GROUP, 1, &[]), &[], None).unwrap();
+        let held = s.reader().unwrap();
+        s.close();
+        drop(held);
+        assert!(s.is_closed() && lock(&s.readers).is_empty());
+        assert!(s.find(&Filter::new(), 9).is_err());
+        assert!(!d.path().join("events.db-wal").exists());
+        std::fs::remove_dir_all(d.path()).unwrap();
     }
 
     #[test]
