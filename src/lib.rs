@@ -28,9 +28,9 @@ use tracing::{info, warn};
 
 pub use config::Config;
 pub use http::Embedded;
-pub use policy::{NOT_A_MEMBER, stored_size};
 use members::Members;
 use policy::Policy;
+pub use policy::{NOT_A_MEMBER, stored_size};
 use store::Store;
 
 /// Live events one connection may fall behind by before it is dropped (it
@@ -136,10 +136,12 @@ impl Relay {
         let mut out = HashSet::new();
         for some in ids.chunks(200) {
             let f = Filter::new().ids(some.to_vec());
-            let found = self.db(move |s| {
-                let found = s.find(&f, 200)?;
-                Ok(found.iter().map(|x| EventId::from_byte_array(x.id)).collect::<Vec<_>>())
-            }).await?;
+            let found = self
+                .db(move |s| {
+                    let found = s.find(&f, 200)?;
+                    Ok(found.iter().map(|x| EventId::from_byte_array(x.id)).collect::<Vec<_>>())
+                })
+                .await?;
             out.extend(found);
         }
         Ok(out)
@@ -200,13 +202,13 @@ impl Relay {
         f: impl FnOnce(&Store) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T> {
         let store = self.store.clone();
-        Ok(tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             if store.is_closed() {
-                return Err(anyhow::anyhow!("the relay is closed"));
+                bail!("the relay is closed");
             }
             Ok(f(&store)?)
         })
-        .await??)
+        .await?
     }
 
     /// Close the relay's database files now. An embedding program calls it

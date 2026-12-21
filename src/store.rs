@@ -383,7 +383,11 @@ impl Store {
         while self.size()? > max {
             let oldest = {
                 let c = self.reader()?;
-                rows(&c, "SELECT row FROM events WHERE kind IN (?, ?) ORDER BY at LIMIT ?", params![GROUP, GIFT_WRAP, int(PRUNE_STEP as u64)])?
+                rows(
+                    &c,
+                    "SELECT row FROM events WHERE kind IN (?, ?) ORDER BY at LIMIT ?",
+                    params![GROUP, GIFT_WRAP, int(PRUNE_STEP as u64)],
+                )?
             };
             if oldest.is_empty() {
                 break;

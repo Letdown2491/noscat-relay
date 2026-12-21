@@ -118,7 +118,7 @@ fn is_noscat(kind: u16) -> bool {
 /// index.
 pub fn stored_size(e: &Event) -> usize {
     const FIXED: usize = 512;
-    let tags: usize = e.tags.iter().flat_map(|t| t.as_slice()).map(|v| v.len() + 16).sum();
+    let tags: usize = e.tags.iter().flat_map(Tag::as_slice).map(|v| v.len() + 16).sum();
     FIXED + e.content.len() + 2 * tags
 }
 
