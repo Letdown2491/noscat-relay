@@ -74,10 +74,14 @@ impl std::ops::Deref for Reader<'_> {
 
 impl Drop for Reader<'_> {
     fn drop(&mut self) {
-        // A reader out when the store closed is closed with it.
+        // A reader out when the store closed is closed with it. Checked
+        // under the pool's lock, which `close` takes after marking the store
+        // closed, so none comes back after the pool was emptied.
+        let mut free = lock(&self.store.readers);
         if !self.store.is_closed() {
-            lock(&self.store.readers).extend(self.c.take());
+            free.extend(self.c.take());
         }
+        drop(free);
         self.store.returned.notify_one();
     }
 }
