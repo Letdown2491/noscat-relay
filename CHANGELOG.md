@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.5.0] (unreleased)
+## [0.5.0] (2026-12-22)
 
 The relay is now written in Rust. Updating is replacing the binary and restarting: settings and addresses are the same, and so are the rules for members, and the stored events move over by themselves.
 
